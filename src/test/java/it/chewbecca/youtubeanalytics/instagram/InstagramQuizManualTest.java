@@ -1,6 +1,7 @@
 package it.chewbecca.youtubeanalytics.instagram;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import db.migration.V17__quiz_reservations_and_template;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
@@ -24,9 +25,11 @@ class InstagramQuizManualTest {
     private final InstagramQuizService.QuizInput entry=new InstagramQuizService.QuizInput(
             "CANON","Quale dettaglio viene rivelato nel romanzo?","Una risposta verificabile sufficientemente lunga.","Romanzo di esempio, capitolo 12");
 
-    @BeforeEach void init(){
+    private JdbcTemplate db;
+    @BeforeEach void init() throws Exception{
         var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";DB_CLOSE_DELAY=-1","sa","");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V8__instagram_quiz.sql")).execute(ds);
+        try(var connection=ds.getConnection()){V17__quiz_reservations_and_template.apply(connection);}
         var graph=mock(InstagramGraphClient.class);
         when(graph.account()).thenReturn("test-account");
         calendar=mock(YouTubeQuizCalendar.class);
@@ -34,7 +37,8 @@ class InstagramQuizManualTest {
         clock=mock(Clock.class);
         when(clock.getZone()).thenReturn(ZoneOffset.UTC);
         when(clock.instant()).thenReturn(start);
-        service=new InstagramQuizService(new JdbcTemplate(ds),graph,clock,new ObjectMapper(),calendar,true);
+        db=new JdbcTemplate(ds);
+        service=new InstagramQuizService(db,graph,clock,new ObjectMapper(),calendar,true);
         tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
     }
 
@@ -73,6 +77,42 @@ class InstagramQuizManualTest {
         assertThatThrownBy(()->tx.execute(s->service.schedule(draft.id(),staged.confirmation())))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("Conflitto");
         assertThat(service.status(draft.id()).status()).isEqualTo("DRAFT");
+    }
+
+    @Test void fullyCancelledQuizReleasesDateAndQuestionButRetainsAudit(){
+        var first=tx.execute(s->service.prepareManual(entry,"NOW",null));
+        var cancelled=tx.execute(s->service.cancel(first.id(),"ANNULLA QUIZ "+first.id()));
+        assertThat(cancelled.status()).isEqualTo("CANCELLED");
+        assertThat(service.history(1)).isEmpty();
+        var second=tx.execute(s->service.prepareManual(entry,"NOW",null));
+        assertThat(second.id()).isNotEqualTo(first.id());
+        assertThat(service.status(first.id()).status()).isEqualTo("CANCELLED");
+    }
+
+    @Test void cancelledBatchWithPublishedStoryDoesNotRelease(){
+        var first=tx.execute(s->service.prepareManual(entry,"NOW",null));
+        db.update("UPDATE ig_quiz_story SET status='PUBLISHED' WHERE id=?",first.quizzes().getFirst().stories().getFirst().id());
+        tx.execute(s->service.cancel(first.id(),"ANNULLA QUIZ "+first.id()));
+        assertThatThrownBy(()->tx.execute(s->service.prepareManual(entry,"NOW",null)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("già");
+    }
+
+    @Test void explicitDatesConsecutiveAndCustomHoursWithRenderedTemplate() throws Exception {
+        var list=List.of(
+            new InstagramQuizService.DatedQuizInput("2026-11-27","CANON","Quale dettaglio viene rivelato nel romanzo?","Una risposta verificabile sufficientemente lunga.","Romanzo di esempio, capitolo 12",null,"18:00"),
+            new InstagramQuizService.DatedQuizInput("2026-11-28","LEGENDS","Quale altro dettaglio del racconto viene rivelato?","Una seconda risposta verificabile sufficientemente lunga.","Racconto di esempio, capitolo 13","10:00",null)
+        );
+        var draft=tx.execute(s->service.prepareFixedBatch(list));
+        assertThat(draft.quizzes()).extracting(InstagramQuizService.Quiz::day).containsExactly(LocalDate.parse("2026-11-27"),LocalDate.parse("2026-11-28"));
+        assertThat(draft.quizzes().getFirst().stories().get(1).publishAt().atZoneSameInstant(InstagramQuizService.ROME).getHour()).isEqualTo(18);
+        assertThat(draft.confirmation()).isNotNull();
+        var images=service.graphics(draft.id(),1);
+        assertThat(images).hasSize(2);
+        for(byte[] bytes:images){
+            var image=javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+            assertThat(image.getWidth()).isEqualTo(1080);
+            assertThat(image.getHeight()).isEqualTo(1920);
+        }
     }
 
     @Test void rejectsInvalidItalianOffsetAndAnswerBeforeQuestion(){

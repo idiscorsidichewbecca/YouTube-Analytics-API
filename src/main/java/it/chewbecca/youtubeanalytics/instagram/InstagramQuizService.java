@@ -18,6 +18,7 @@ public class InstagramQuizService {
     private final YouTubeQuizCalendar calendar; private final boolean live; private final JdbcTemplate db; private final InstagramGraphClient graph; private final Clock clock; private final ObjectMapper json;
     public InstagramQuizService(JdbcTemplate db,InstagramGraphClient graph,Clock clock,ObjectMapper json,YouTubeQuizCalendar calendar, @org.springframework.beans.factory.annotation.Value("${app.instagram.live-enabled:false}") boolean live) {this.calendar=calendar;this.live=live;this.db=db;this.graph=graph;this.clock=clock;this.json=json;}
     public record QuizInput(String continuity,String question,String answer,String source) {}
+    public record DatedQuizInput(String date,String continuity,String question,String answer,String source,String question_time,String answer_time) {}
     public record Story(String id,String kind,OffsetDateTime publishAt,String status,boolean hasImage,String mediaId,String errorCode) {}
     public record Quiz(String id,int position,LocalDate day,String continuity,String question,String answer,String source,String slotEvidence,List<Story> stories) {}
     public record Batch(String id,String status,String revision,List<Quiz> quizzes,String confirmation) {}
@@ -25,9 +26,9 @@ public class InstagramQuizService {
     OffsetDateTime now(){return OffsetDateTime.now(clock);}
     public List<Map<String,Object>> history(int page) {
         if(page<1 || page>10000) throw new IllegalArgumentException("Pagina non valida");
-        return db.queryForList("SELECT q.question,q.answer,q.source,q.continuity,q.quiz_day,b.status FROM ig_quiz q JOIN ig_quiz_batch b ON b.id=q.batch_id WHERE q.account_id=? ORDER BY q.quiz_day DESC,q.id LIMIT 50 OFFSET ?",account(),(page-1)*50);
+        return db.queryForList("SELECT q.question,q.answer,q.source,q.continuity,q.quiz_day,b.status FROM ig_quiz q JOIN ig_quiz_batch b ON b.id=q.batch_id WHERE q.account_id=? AND q.reservation_key='ACTIVE' ORDER BY q.quiz_day DESC,q.id LIMIT 50 OFFSET ?",account(),(page-1)*50);
     }
-    public Map<String,Object> context(){return Map.of("youtubeCalendarRule","Proteggi 17:00-24:00 di ogni giorno con video o Short; entrambe le storie visibili 24h; intervallo minimo, sposta in avanti e ricontrolla prima di approvare e pubblicare", "historyPageSize",50,"zone","Europe/Rome","morningHours",List.of(8,9,10,11),"afternoonHours",List.of(15,16,17),"questionSlots",QuizSlots.choose("QUESTION",samples("QUESTION"),0).evidence(),"answerSlots",QuizSlots.choose("ANSWER",samples("ANSWER"),0).evidence(),"weekdayEvidence",QuizSlots.weekdays(samples("QUESTION"),samples("ANSWER")),"style","Verticale 9:16, 1080x1920, italiano, fondo cinematografico, giallo #FED000, margini alti e bassi sicuri, nessuno sticker; domanda aperta senza indizi visivi; risposta con spiegazione e fonte leggibile. Usa riferimenti grafici forniti dall'utente.");}
+    public Map<String,Object> context(){return Map.of("youtubeCalendarRule","Proteggi 17:00-24:00 di ogni giorno con video o Short; entrambe le storie visibili 24h; intervallo minimo, sposta in avanti e ricontrolla prima di approvare e pubblicare", "historyPageSize",50,"zone","Europe/Rome","morningHours",List.of(8,9,10,11),"afternoonHours",List.of(15,16,17),"questionSlots",QuizSlots.choose("QUESTION",samples("QUESTION"),0).evidence(),"answerSlots",QuizSlots.choose("ANSWER",samples("ANSWER"),0).evidence(),"weekdayEvidence",QuizSlots.weekdays(samples("QUESTION"),samples("ANSWER")),"style","Template ufficiale 1080x1920: nero, cornice e logo originali del canale, giallo #FED000. Il backend aggiunge solo testo bianco e oro, senza immagini AI. Domanda aperta e risposta con fonte. Anteprime obbligatorie prima della conferma.");}
     @Transactional
     public Batch prepare(LocalDate start,int interval,List<QuizInput> entries){
         if(entries==null||entries.isEmpty()||entries.size()>20||interval<1||interval>30||start==null) throw new IllegalArgumentException("Da 1 a 20 quiz, intervallo 1-30 giorni");
@@ -35,9 +36,9 @@ public class InstagramQuizService {
         String batch=uuid(); db.update("INSERT INTO ig_quiz_batch(id,account_id,status,revision,created_at) VALUES(?,?,'DRAFT',?,?)",batch,account(),uuid(),now());
         var qSamples=samples("QUESTION");var aSamples=samples("ANSWER");
         var releases=calendar.snapshot();
-        var reserved=new HashSet<>(db.queryForList("SELECT quiz_day FROM ig_quiz WHERE account_id=?",LocalDate.class,account()));
+        var reserved=new HashSet<>(db.queryForList("SELECT quiz_day FROM ig_quiz WHERE account_id=? AND reservation_key='ACTIVE'",LocalDate.class,account()));
         LocalDate next=start, last=now().atZoneSameInstant(ROME).toLocalDate().plusDays(180);
-        int prior=db.queryForObject("SELECT COUNT(*) FROM ig_quiz WHERE account_id=?",Integer.class,account());
+        int prior=db.queryForObject("SELECT COUNT(*) FROM ig_quiz WHERE account_id=? AND reservation_key='ACTIVE'",Integer.class,account());
         for(int i=0;i<entries.size();i++){
             var e=entries.get(i);String q=valid(e.question,20,300),a=valid(e.answer,20,750),s=valid(e.source,8,800),c=valid(e.continuity,3,10).toUpperCase(Locale.ROOT);
             if(!Set.of("CANON","LEGENDS").contains(c))throw new IllegalArgumentException("Specificare CANON o LEGENDS");
@@ -49,7 +50,7 @@ public class InstagramQuizService {
             var atQ=day.atTime(morning.hour(),0).atZone(ROME).toOffsetDateTime();var atA=day.atTime(afternoon.hour(),0).atZone(ROME).toOffsetDateTime();
             if(!atQ.isAfter(now().plusMinutes(5)))throw new IllegalArgumentException("La prima domanda deve essere futura; scegliere un altro giorno");
             String id=uuid(),hash=hash(q);
-            if(db.queryForObject("SELECT COUNT(*) FROM ig_quiz WHERE account_id=? AND (question_hash=? OR quiz_day=?)",Integer.class,account(),hash,day)>0)throw new IllegalArgumentException("Domanda già utilizzata o giorno già riservato: "+day);
+            if(db.queryForObject("SELECT COUNT(*) FROM ig_quiz WHERE account_id=? AND reservation_key='ACTIVE' AND (question_hash=? OR quiz_day=?)",Integer.class,account(),hash,day)>0)throw new IllegalArgumentException("Domanda già utilizzata o giorno già riservato: "+day);
             db.update("INSERT INTO ig_quiz(id,batch_id,account_id,position_no,quiz_day,continuity,question,answer,source,question_hash,slot_evidence) VALUES(?,?,?,?,?,?,?,?,?,?,?)",id,batch,account(),i+1,day,c,q,a,s,hash,encode(Map.of("morning",morning,"afternoon",afternoon,"weekdayMethod",plan.dayMethod(),"weekdayEvidence",plan.dayEvidence(),"requestedDay",requestedDay.toString(),"youtubeProtectedEvening", "17:00-24:00 Europe/Rome; durata storia 24h", "shiftedForCalendarOrAvailability",!day.equals(requestedDay))));
             insertStory(id,"QUESTION",atQ);insertStory(id,"ANSWER",atA);
         }
@@ -75,7 +76,7 @@ public class InstagramQuizService {
         if(!Set.of("CANON","LEGENDS").contains(c))throw new IllegalArgumentException("Specificare CANON o LEGENDS");
         var day=atQ.atZoneSameInstant(ROME).toLocalDate();
         String hash=hash(q);
-        if(db.queryForObject("SELECT COUNT(*) FROM ig_quiz WHERE account_id=? AND (question_hash=? OR quiz_day=?)",Integer.class,account(),hash,day)>0)throw new IllegalArgumentException("Domanda già utilizzata o giorno già riservato: "+day);
+        if(db.queryForObject("SELECT COUNT(*) FROM ig_quiz WHERE account_id=? AND reservation_key='ACTIVE' AND (question_hash=? OR quiz_day=?)",Integer.class,account(),hash,day)>0)throw new IllegalArgumentException("Domanda già utilizzata o giorno già riservato: "+day);
         var releases=calendar.snapshot();
         for(var at:atA==null?List.of(atQ):List.of(atQ,atA)){
             var conflict=YouTubeStoryWindows.conflict(at.toInstant(),releases);
@@ -86,6 +87,99 @@ public class InstagramQuizService {
         db.update("INSERT INTO ig_quiz(id,batch_id,account_id,position_no,quiz_day,continuity,question,answer,source,question_hash,slot_evidence) VALUES(?,?,?,?,?,?,?,?,?,?,?)",id,batch,account(),1,day,c,q,a,s,hash,encode(Map.of("mode",immediate?"MANUAL_NOW":"MANUAL_FIXED")));
         insertStory(id,"QUESTION",atQ);
         if(atA!=null)insertStory(id,"ANSWER",atA);
+        return status(batch);
+    }
+    /** Existing planners remain available; MCP uses these atomic template-aware wrappers. */
+    @Transactional
+    public Batch prepareWithTemplate(LocalDate start,int interval,List<QuizInput> entries){
+        return renderTemplate(prepare(start,interval,entries).id());
+    }
+    @Transactional
+    public Batch prepareManualWithTemplate(QuizInput entry,String questionAt,String answerAt){
+        return renderTemplate(prepareManual(entry,questionAt,answerAt).id());
+    }
+
+    /** Explicit dates never move. One transaction creates the entire batch and its artwork. */
+    @Transactional
+    public Batch prepareFixedBatch(List<DatedQuizInput> entries){
+        if(entries==null||entries.isEmpty()||entries.size()>20)
+            throw new IllegalArgumentException("Inserire da 1 a 20 date");
+        var current=now().atZoneSameInstant(ROME).toOffsetDateTime();
+        var today=current.toLocalDate();
+        var releases=calendar.snapshot();
+        var seen=new HashSet<LocalDate>();
+        String batch=uuid();
+        db.update("INSERT INTO ig_quiz_batch(id,account_id,status,revision,created_at) VALUES(?,?,'DRAFT',?,?)",batch,account(),uuid(),now());
+        for(int i=0;i<entries.size();i++){
+            var e=entries.get(i);
+            if(e==null||e.date==null)throw new IllegalArgumentException("Data obbligatoria alla posizione "+(i+1));
+            LocalDate day=LocalDate.parse(e.date);
+            if(day.isBefore(today)||day.isAfter(today.plusDays(180))||!seen.add(day))
+                throw new IllegalArgumentException("Data passata, duplicata o oltre 180 giorni: "+day);
+            String q=valid(e.question,20,300),a=valid(e.answer,20,750),s=valid(e.source,8,800),c=valid(e.continuity,3,10).toUpperCase(Locale.ROOT);
+            if(!Set.of("CANON","LEGENDS").contains(c))throw new IllegalArgumentException("Specificare CANON o LEGENDS");
+            boolean defaultQuestion=e.question_time==null||e.question_time.isBlank();
+            boolean immediate=!defaultQuestion&&"NOW".equalsIgnoreCase(e.question_time.trim());
+            var atQ=immediate?current:fixedTime(day,defaultQuestion?"09:00":e.question_time);
+            if(defaultQuestion&&day.equals(today)&&!atQ.isAfter(current.plusMinutes(2))){immediate=true;atQ=current;}
+            if((immediate&&!day.equals(today))||(!immediate&&!atQ.isAfter(current.plusMinutes(2))))
+                throw new IllegalArgumentException("Orario domanda non valido per "+day);
+            var atA=fixedTime(day,e.answer_time==null||e.answer_time.isBlank()?"16:00":e.answer_time);
+            if(!atA.isAfter(atQ)||!atA.isAfter(current.plusMinutes(2)))
+                throw new IllegalArgumentException("La soluzione deve essere futura e seguire la domanda: "+day);
+            for(var at:List.of(atQ,atA)){
+                var conflict=YouTubeStoryWindows.conflict(at.toInstant(),releases);
+                if(conflict.isPresent())throw new IllegalArgumentException("Conflitto calendario YouTube nella data richiesta "+day+": sera protetta "+conflict.get()+". Nessuna data spostata.");
+            }
+            String hash=hash(q),id=uuid();
+            if(db.queryForObject("SELECT COUNT(*) FROM ig_quiz WHERE account_id=? AND reservation_key='ACTIVE' AND (question_hash=? OR quiz_day=?)",Integer.class,account(),hash,day)>0)
+                throw new IllegalArgumentException("Domanda già utilizzata o giorno già riservato: "+day);
+            db.update("INSERT INTO ig_quiz(id,batch_id,account_id,position_no,quiz_day,continuity,question,answer,source,question_hash,slot_evidence) VALUES(?,?,?,?,?,?,?,?,?,?,?)",id,batch,account(),i+1,day,c,q,a,s,hash,encode(Map.of("mode",immediate?"MANUAL_NOW":"EXPLICIT_DATE")));
+            insertStory(id,"QUESTION",atQ);
+            insertStory(id,"ANSWER",atA);
+        }
+        return renderTemplate(batch);
+    }
+    private static OffsetDateTime fixedTime(LocalDate date,String time){
+        if(time==null||!time.trim().matches("\\d{2}:\\d{2}"))throw new IllegalArgumentException("Orario HH:mm richiesto");
+        var wall=date.atTime(LocalTime.parse(time.trim()));
+        var offsets=ROME.getRules().getValidOffsets(wall);
+        if(offsets.size()!=1)throw new IllegalArgumentException("Orario italiano ambiguo o inesistente: "+wall);
+        return wall.atOffset(offsets.getFirst());
+    }
+
+    public byte[] template(){
+        var rows=db.queryForList("SELECT image_data FROM ig_quiz_template WHERE account_id=?",String.class,account());
+        return rows.isEmpty()?QuizStoryRenderer.defaultTemplate():Base64.getDecoder().decode(rows.getFirst());
+    }
+    @Transactional
+    public Map<String,Object> saveTemplate(byte[] normalized){
+        if(normalized==null||normalized.length==0)throw new IllegalArgumentException("Template mancante");
+        // Validate that the attachment really is a usable full-size background.
+        QuizStoryRenderer.render(normalized,"CANON","Anteprima del testo sul template","",false);
+        var encoded=Base64.getEncoder().encodeToString(normalized);
+        var updated=now();
+        if(db.update("UPDATE ig_quiz_template SET image_data=?,updated_at=? WHERE account_id=?",encoded,updated,account())==0)
+            db.update("INSERT INTO ig_quiz_template(account_id,image_data,updated_at) VALUES(?,?,?)",account(),encoded,updated);
+        return Map.of("status","SAVED","width",1080,"height",1920,"updatedAt",updated);
+    }
+    @Transactional
+    public Batch renderTemplate(String batch){
+        requireDraft(batch);
+        var background=template();
+        var current=status(batch);
+        var formatter=java.time.format.DateTimeFormatter.ofPattern("HH:mm");
+        var dayFormatter=java.time.format.DateTimeFormatter.ofPattern("dd/MM");
+        for(var q:current.quizzes){
+            var answer=q.stories.stream().filter(s->"ANSWER".equals(s.kind)).findFirst();
+            String footer=answer.map(s->{
+                var at=s.publishAt.atZoneSameInstant(ROME);
+                return "SOLUZIONE "+(at.toLocalDate().equals(q.day)?"":"IL "+at.format(dayFormatter)+" ")+"ALLE "+at.format(formatter);
+            }).orElse("");
+            byte[] questionImage=QuizStoryRenderer.render(background,q.continuity,q.question,footer,false);
+            byte[] answerImage=answer.isEmpty()?null:QuizStoryRenderer.render(background,q.continuity,q.answer,"Fonte: "+q.source,true);
+            stage(batch,q.position,questionImage,answerImage);
+        }
         return status(batch);
     }
     static OffsetDateTime manualTime(String value){
@@ -141,7 +235,10 @@ public class InstagramQuizService {
         var b=lockBatch(id);if(!("ANNULLA QUIZ "+id).equals(confirmation))throw new IllegalArgumentException("Conferma ANNULLA QUIZ <id> richiesta");
         if("CANCELLED".equals(b.get("status")))return status(id);
         db.update("UPDATE ig_quiz_story SET status='CANCELLED',image_data=NULL WHERE quiz_id IN (SELECT id FROM ig_quiz WHERE batch_id=?) AND status IN ('DRAFT','SCHEDULED')",id);
-        db.update("UPDATE ig_quiz_batch SET status='CANCELLED' WHERE id=?",id);return status(id);
+        db.update("UPDATE ig_quiz_batch SET status='CANCELLED' WHERE id=?",id);
+        // Never release a reservation if any story was published or its outcome is uncertain.
+        db.update("UPDATE ig_quiz SET reservation_key=id WHERE batch_id=? AND account_id=? AND reservation_key='ACTIVE' AND EXISTS (SELECT 1 FROM ig_quiz_story s WHERE s.quiz_id=ig_quiz.id) AND NOT EXISTS (SELECT 1 FROM ig_quiz_story s WHERE s.quiz_id=ig_quiz.id AND s.status<>'CANCELLED')",id,account());
+        return status(id);
     }
     private Map<String,Object> lockBatch(String id){var rows=db.queryForList("SELECT status,revision FROM ig_quiz_batch WHERE id=? AND account_id=? FOR UPDATE",id,account());if(rows.size()!=1)throw new IllegalArgumentException("Batch inesistente");return rows.getFirst();}
     private void requireDraft(String id){if(!"DRAFT".equals(lockBatch(id).get("status")))throw new IllegalStateException("Batch non modificabile");}
