@@ -79,6 +79,25 @@ class InstagramQuizManualTest {
         assertThat(service.status(draft.id()).status()).isEqualTo("DRAFT");
     }
 
+    @Test void migrationReleasesPreviouslyCancelledReservationWithoutDeletingAudit() throws Exception {
+        var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";DB_CLOSE_DELAY=-1","sa","");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V8__instagram_quiz.sql")).execute(ds);
+        var legacy=new JdbcTemplate(ds);
+        legacy.update("INSERT INTO ig_quiz_batch(id,account_id,status,revision,created_at) VALUES(?,?,'CANCELLED',?,?)","old-batch","test-account","old-revision",OffsetDateTime.ofInstant(start,ZoneOffset.UTC));
+        legacy.update("INSERT INTO ig_quiz(id,batch_id,account_id,position_no,quiz_day,continuity,question,answer,source,question_hash,slot_evidence) VALUES(?,?,?,?,?,?,?,?,?,?,?)","old-quiz","old-batch","test-account",1,LocalDate.parse("2026-11-26"),entry.continuity(),entry.question(),entry.answer(),entry.source(),InstagramQuizService.hash(entry.question()),"{}");
+        legacy.update("INSERT INTO ig_quiz_story(id,quiz_id,account_id,kind,publish_at,status,asset_key) VALUES(?,?,?,?,?,'CANCELLED',?)","old-story","old-quiz","test-account","QUESTION",OffsetDateTime.ofInstant(start,ZoneOffset.UTC),"asset");
+        try(var connection=ds.getConnection()){V17__quiz_reservations_and_template.apply(connection);}
+        assertThat(legacy.queryForObject("SELECT reservation_key FROM ig_quiz WHERE id='old-quiz'",String.class)).isEqualTo("old-quiz");
+        assertThat(legacy.queryForObject("SELECT COUNT(*) FROM ig_quiz_story WHERE id='old-story'",Integer.class)).isEqualTo(1);
+        var graph=mock(InstagramGraphClient.class);
+        when(graph.account()).thenReturn("test-account");
+        var migrated=new InstagramQuizService(legacy,graph,clock,new ObjectMapper(),calendar,true);
+        var legacyTx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+        var recreated=legacyTx.execute(s->migrated.prepareManual(entry,"NOW",null));
+        assertThat(recreated.id()).isNotEqualTo("old-batch");
+        assertThat(migrated.status("old-batch").status()).isEqualTo("CANCELLED");
+    }
+
     @Test void fullyCancelledQuizReleasesDateAndQuestionButRetainsAudit(){
         var first=tx.execute(s->service.prepareManual(entry,"NOW",null));
         var cancelled=tx.execute(s->service.cancel(first.id(),"ANNULLA QUIZ "+first.id()));
