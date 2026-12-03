@@ -18,6 +18,7 @@ public class InstagramQuizService {
     private final YouTubeQuizCalendar calendar; private final boolean live; private final JdbcTemplate db; private final InstagramGraphClient graph; private final Clock clock; private final ObjectMapper json;
     public InstagramQuizService(JdbcTemplate db,InstagramGraphClient graph,Clock clock,ObjectMapper json,YouTubeQuizCalendar calendar, @org.springframework.beans.factory.annotation.Value("${app.instagram.live-enabled:false}") boolean live) {this.calendar=calendar;this.live=live;this.db=db;this.graph=graph;this.clock=clock;this.json=json;}
     public record QuizInput(String continuity,String question,String answer,String source) {}
+    public record OpinionInput(String question,String cta) {}
     public record DatedQuizInput(String date,String continuity,String question,String answer,String source,String question_time,String answer_time) {}
     public record Story(String id,String kind,OffsetDateTime publishAt,String status,boolean hasImage,String mediaId,String errorCode) {}
     public record Quiz(String id,int position,LocalDate day,String continuity,String question,String answer,String source,String slotEvidence,List<Story> stories) {}
@@ -89,6 +90,82 @@ public class InstagramQuizService {
         if(atA!=null)insertStory(id,"ANSWER",atA);
         return status(batch);
     }
+    /** One story per opinion, no factual answer or source. Existing approval and worker are reused. */
+    @Transactional
+    public Batch prepareOpinions(LocalDate start,int interval,List<OpinionInput> entries,String firstAt){
+        if(start==null||interval<1||interval>30||entries==null||entries.isEmpty()||entries.size()>20)
+            throw new IllegalArgumentException("Da 1 a 20 opinioni, intervallo 1-30 giorni");
+        var current=now().atZoneSameInstant(ROME).toOffsetDateTime();
+        var last=current.toLocalDate().plusDays(180);
+        if(start.isBefore(current.toLocalDate())||start.isAfter(last))
+            throw new IllegalArgumentException("Calendario entro i prossimi 180 giorni");
+        var releases=calendar.snapshot();
+        var reserved=new HashSet<>(db.queryForList("SELECT quiz_day FROM ig_quiz WHERE account_id=? AND reservation_key='ACTIVE'",LocalDate.class,account()));
+        var samples=opinionSamples();
+        var evidence=QuizSlots.weekdays(samples,List.of());
+        var next=start;
+        String batch=uuid();
+        db.update("INSERT INTO ig_quiz_batch(id,account_id,status,revision,created_at) VALUES(?,?,'DRAFT',?,?)",batch,account(),uuid(),now());
+        for(int i=0;i<entries.size();i++){
+            var entry=entries.get(i);
+            if(entry==null)throw new IllegalArgumentException("Opinione mancante");
+            String q=valid(entry.question(),10,300),cta=entry.cta()==null?"":entry.cta().trim();
+            if(!Set.of("","Diteci la vostra.","Da che parte state?").contains(cta))
+                throw new IllegalArgumentException("CTA non valida: omettere oppure Diteci la vostra. / Da che parte state?");
+            boolean explicit=i==0&&firstAt!=null&&!firstAt.isBlank();
+            boolean immediate=explicit&&"NOW".equalsIgnoreCase(firstAt.trim());
+            OffsetDateTime at;
+            Map<String,Object> details=new LinkedHashMap<>();
+            details.put("cta",cta);
+            if(explicit){
+                at=immediate?current:manualTime(firstAt);
+                if(!at.toLocalDate().equals(start)||(!immediate&&!at.isAfter(current.plusMinutes(2))))
+                    throw new IllegalArgumentException("Primo orario non valido per la data iniziale");
+                if(reserved.contains(at.toLocalDate())||YouTubeStoryWindows.conflict(at.toInstant(),releases).isPresent())
+                    throw new IllegalArgumentException("Primo orario non disponibile: prenotazione o fascia YouTube protetta");
+                details.put("mode",immediate?"MANUAL_NOW":"OPINION_FIXED");
+            }else{
+                var candidates=new ArrayList<OffsetDateTime>();
+                var choices=new HashMap<OffsetDateTime,QuizSlots.Choice>();
+                for(var day=next;!day.isAfter(last);day=day.plusDays(1)){
+                    if(!candidates.isEmpty()&&day.isAfter(candidates.getFirst().toLocalDate().plusDays(6)))break;
+                    if(reserved.contains(day))continue;
+                    var weekday=day.getDayOfWeek();
+                    var choice=QuizSlots.choose("QUESTION",samples.stream().filter(x->x.weekday()==weekday).toList(),i);
+                    if(!"BEST_OBSERVED_MEDIAN".equals(choice.method()))choice=QuizSlots.choose("QUESTION",samples,i);
+                    var candidate=day.atTime(choice.hour(),0).atZone(ROME).toOffsetDateTime();
+                    if(!candidate.isAfter(current.plusMinutes(5))||YouTubeStoryWindows.conflict(candidate.toInstant(),releases).isPresent())continue;
+                    candidates.add(candidate);choices.put(candidate,choice);
+                }
+                if(candidates.isEmpty())throw new IllegalStateException("Nessuna fascia compatibile entro 180 giorni");
+                var supported=candidates.stream().filter(x->evidence.stream().anyMatch(e->e.weekday()==x.getDayOfWeek()&&e.questionSamples()>=3)).toList();
+                at=supported.size()>=2?supported.stream().max(Comparator.<OffsetDateTime>comparingDouble(x->evidence.stream().filter(e->e.weekday()==x.getDayOfWeek()).findFirst().orElseThrow().questionMedian()).thenComparing(Comparator.reverseOrder())).orElseThrow():candidates.getFirst();
+                details.put("mode","OPINION_AUTO");
+                details.put("weekdayMethod",supported.size()>=2?"BEST_OBSERVED_WEEKDAY_MEDIAN":"EARLIEST_COMPATIBLE_INSUFFICIENT_EVIDENCE");
+                details.put("weekdayEvidence",evidence);
+                details.put("hourEvidence",choices.get(at));
+                details.put("requestedDay",next.toString());
+            }
+            var day=at.toLocalDate();
+            String id=uuid(),hash=hash(q);
+            if(db.queryForObject("SELECT COUNT(*) FROM ig_quiz WHERE account_id=? AND reservation_key='ACTIVE' AND (question_hash=? OR quiz_day=?)",Integer.class,account(),hash,day)>0)
+                throw new IllegalArgumentException("Domanda già utilizzata o giorno già riservato: "+day);
+            db.update("INSERT INTO ig_quiz(id,batch_id,account_id,position_no,quiz_day,continuity,question,answer,source,question_hash,slot_evidence) VALUES(?,?,?,?,?,?,?,?,?,?,?)",id,batch,account(),i+1,day,"OPINION",q,"","",hash,encode(details));
+            insertStory(id,"QUESTION",at);
+            reserved.add(day);
+            next=day.plusDays(interval);
+        }
+        return renderTemplate(batch);
+    }
+
+    private List<QuizSlots.Sample> opinionSamples(){
+        return db.query("SELECT s.published_at,s.reach_count FROM ig_quiz_story s JOIN ig_quiz q ON q.id=s.quiz_id WHERE s.account_id=? AND q.continuity='OPINION' AND s.kind='QUESTION' AND s.status='PUBLISHED' AND s.reach_count IS NOT NULL AND s.published_at>=?",(r,n)->new QuizSlots.Sample(r.getObject("published_at",OffsetDateTime.class).atZoneSameInstant(ROME).getHour(),r.getLong("reach_count"),r.getObject("published_at",OffsetDateTime.class).atZoneSameInstant(ROME).getDayOfWeek()),account(),now().minusDays(120));
+    }
+    private String evidenceText(String evidence,String key){
+        try{return json.readTree(evidence).path(key).asText("");}
+        catch(Exception e){throw new IllegalStateException("Metadati storia non leggibili",e);}
+    }
+
     /** Existing planners remain available; MCP uses these atomic template-aware wrappers. */
     @Transactional
     public Batch prepareWithTemplate(LocalDate start,int interval,List<QuizInput> entries){
@@ -171,6 +248,10 @@ public class InstagramQuizService {
         var formatter=java.time.format.DateTimeFormatter.ofPattern("HH:mm");
         var dayFormatter=java.time.format.DateTimeFormatter.ofPattern("dd/MM");
         for(var q:current.quizzes){
+            if("OPINION".equals(q.continuity)){
+                stage(batch,q.position,QuizStoryRenderer.renderOpinion(q.question,evidenceText(q.slotEvidence,"cta")),null);
+                continue;
+            }
             var answer=q.stories.stream().filter(s->"ANSWER".equals(s.kind)).findFirst();
             String footer=answer.map(s->{
                 var at=s.publishAt.atZoneSameInstant(ROME);
@@ -211,7 +292,7 @@ public class InstagramQuizService {
         var approvedAt=now().atZoneSameInstant(ROME).toOffsetDateTime();
         var immediateIds=new HashSet<String>();
         for(var q:current.quizzes){
-            if(q.slotEvidence.equals(encode(Map.of("mode","MANUAL_NOW")))){
+            if("MANUAL_NOW".equals(evidenceText(q.slotEvidence,"mode"))){
                 if(!q.day.equals(approvedAt.toLocalDate()))throw new IllegalStateException("Bozza NOW di un altro giorno; creare una nuova bozza");
                 for(var story:q.stories)if("QUESTION".equals(story.kind)){
                     immediateIds.add(story.id);
@@ -258,7 +339,7 @@ public class InstagramQuizService {
         String state=(String)batch.getFirst().get("status"),rev=(String)batch.getFirst().get("revision");return new Batch(id,state,rev,quizzes,"DRAFT".equals(state)&&quizzes.stream().flatMap(q->q.stories.stream()).allMatch(Story::hasImage)?confirmation(id,rev):null);
     }
     private List<Story> stories(String id){return db.query("SELECT id,kind,publish_at,status,CASE WHEN image_data IS NULL THEN FALSE ELSE TRUE END AS has_image,media_id,error_code FROM ig_quiz_story WHERE quiz_id=? ORDER BY publish_at",(r,n)->new Story(r.getString("id"),r.getString("kind"),r.getObject("publish_at",OffsetDateTime.class),r.getString("status"),r.getBoolean("has_image"),r.getString("media_id"),r.getString("error_code")),id);}
-    private List<QuizSlots.Sample> samples(String kind){return db.query("SELECT published_at,reach_count FROM ig_quiz_story WHERE account_id=? AND kind=? AND status='PUBLISHED' AND reach_count IS NOT NULL AND published_at>=?",(r,n)->new QuizSlots.Sample(r.getObject("published_at",OffsetDateTime.class).atZoneSameInstant(ROME).getHour(),r.getLong("reach_count"),r.getObject("published_at",OffsetDateTime.class).atZoneSameInstant(ROME).getDayOfWeek()),account(),kind,now().minusDays(120));}
+    private List<QuizSlots.Sample> samples(String kind){return db.query("SELECT s.published_at,s.reach_count FROM ig_quiz_story s JOIN ig_quiz q ON q.id=s.quiz_id WHERE s.account_id=? AND q.continuity<>'OPINION' AND s.kind=? AND s.status='PUBLISHED' AND s.reach_count IS NOT NULL AND s.published_at>=?",(r,n)->new QuizSlots.Sample(r.getObject("published_at",OffsetDateTime.class).atZoneSameInstant(ROME).getHour(),r.getLong("reach_count"),r.getObject("published_at",OffsetDateTime.class).atZoneSameInstant(ROME).getDayOfWeek()),account(),kind,now().minusDays(120));}
     private String encode(Object value){try{return json.writeValueAsString(value);}catch(Exception e){throw new IllegalStateException("Errore serializzazione calendario");}}
     private static String confirmation(String id,String rev){return "CONFERMO QUIZ "+id+" "+rev;}
     private static String uuid(){return UUID.randomUUID().toString();}
