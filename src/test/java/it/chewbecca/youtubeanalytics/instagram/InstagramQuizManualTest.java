@@ -134,6 +134,49 @@ class InstagramQuizManualTest {
         }
     }
 
+    @Test void opinionBatchRendersOnlyQuestionsAndSchedulesAfterApproval() throws Exception {
+        var entries=List.of(new InstagramQuizService.OpinionInput("Luke Skywalker è stato rovinato nella trilogia sequel?","Diteci la vostra."),
+                new InstagramQuizService.OpinionInput("Kylo Ren è un personaggio sottovalutato?",null));
+        var draft=tx.execute(s->service.prepareOpinions(LocalDate.parse("2026-11-27"),2,entries,null));
+        assertThat(draft.quizzes()).hasSize(2);
+        for(var opinion:draft.quizzes()){
+            assertThat(opinion.continuity()).isEqualTo("OPINION");
+            assertThat(opinion.answer()).isEmpty();
+            assertThat(opinion.source()).isEmpty();
+            assertThat(opinion.stories()).hasSize(1);
+            assertThat(opinion.stories().getFirst().hasImage()).isTrue();
+            assertThat(opinion.slotEvidence()).contains("EXPLORATION_INSUFFICIENT_EVIDENCE");
+            var bytes=service.graphics(draft.id(),opinion.position());
+            assertThat(bytes).hasSize(1);
+            var image=javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes.getFirst()));
+            assertThat(image.getWidth()).isEqualTo(1080);
+            assertThat(image.getHeight()).isEqualTo(1920);
+            assertThat(image.getRGB(10,10)&0xFFFFFF).isEqualTo(0);
+        }
+        assertThat(draft.quizzes().get(1).day()).isAfterOrEqualTo(draft.quizzes().getFirst().day().plusDays(2));
+        assertThatThrownBy(()->tx.execute(s->service.schedule(draft.id(),"wrong"))).isInstanceOf(IllegalArgumentException.class);
+        var scheduled=tx.execute(s->service.schedule(draft.id(),draft.confirmation()));
+        assertThat(scheduled.status()).isEqualTo("SCHEDULED");
+    }
+
+    @Test void opinionNowUsesApprovalTimeAndRetainsCalendarProtection(){
+        var entries=List.of(new InstagramQuizService.OpinionInput("I Jedi erano responsabili della propria caduta?","Da che parte state?"));
+        var draft=tx.execute(s->service.prepareOpinions(LocalDate.parse("2026-11-26"),2,entries,"NOW"));
+        when(clock.instant()).thenReturn(start.plusSeconds(60));
+        when(calendar.snapshot()).thenReturn(List.of(new YouTubeStoryWindows.Release("release",start)));
+        assertThatThrownBy(()->tx.execute(s->service.schedule(draft.id(),draft.confirmation()))).isInstanceOf(IllegalStateException.class).hasMessageContaining("Conflitto");
+        when(calendar.snapshot()).thenReturn(List.of());
+        var scheduled=tx.execute(s->service.schedule(draft.id(),draft.confirmation()));
+        assertThat(scheduled.quizzes().getFirst().stories().getFirst().publishAt().toInstant()).isEqualTo(start.plusSeconds(60));
+    }
+
+    @Test void invalidOpinionRollsBackEntireBatch(){
+        var entries=List.of(new InstagramQuizService.OpinionInput("Luke Skywalker è stato rovinato nella trilogia sequel?",null),
+                new InstagramQuizService.OpinionInput("Kylo Ren è un personaggio sottovalutato?","Etichetta non consentita"));
+        assertThatThrownBy(()->tx.execute(s->service.prepareOpinions(LocalDate.parse("2026-11-27"),2,entries,null))).isInstanceOf(IllegalArgumentException.class);
+        assertThat(service.listBatches(1)).isEmpty();
+    }
+
     @Test void rejectsInvalidItalianOffsetAndAnswerBeforeQuestion(){
         assertThatThrownBy(()->InstagramQuizService.manualTime("2026-11-27T10:00:00+02:00"))
                 .isInstanceOf(IllegalArgumentException.class);
