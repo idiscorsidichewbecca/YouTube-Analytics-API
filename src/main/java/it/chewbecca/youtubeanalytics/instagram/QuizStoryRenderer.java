@@ -52,6 +52,25 @@ public final class QuizStoryRenderer {
             return out.toByteArray();
         }catch(IOException e){throw new IllegalStateException("Impossibile renderizzare la storia",e);}
     }
+    /** Minimal opinion stories, independent of the quiz background. */
+    public static byte[] renderOpinion(String question,String cta){
+        var canvas=new BufferedImage(1080,1920,BufferedImage.TYPE_INT_RGB);
+        var g=canvas.createGraphics();
+        try{
+            g.setColor(Color.BLACK);
+            g.fillRect(0,0,1080,1920);
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS,RenderingHints.VALUE_FRACTIONALMETRICS_ON);
+            boolean footer=cta!=null&&!cta.isBlank();
+            block(g,question,GOLD,Font.BOLD,88,36,100,footer?460:510,880,footer?800:900);
+            if(footer)block(g,cta,Color.WHITE,Font.PLAIN,40,28,100,1290,880,110);
+        }finally{g.dispose();}
+        try(var out=new ByteArrayOutputStream()){
+            if(!ImageIO.write(canvas,"jpeg",out))throw new IllegalStateException("JPEG non disponibile");
+            return out.toByteArray();
+        }catch(IOException e){throw new IllegalStateException("Impossibile renderizzare la storia",e);}
+    }
+
     private static void block(Graphics2D g,String value,Color color,int style,int max,int min,int x,int y,int width,int height){
         String text=value==null?"":value.strip().replaceAll("\\s+"," ");
         if(text.isEmpty())return;
