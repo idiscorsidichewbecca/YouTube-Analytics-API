@@ -58,6 +58,7 @@ public class GrowthHubReportBuilder {
                     case "simone" -> {
                         title="Produzione e calendario";
                         summary="Organizza le prossime pubblicazioni e usa i contenuti che attirano pubblico come spunto editoriale.";
+                        capture(evidence,"editorialDiscovery",()->discovery(shared,day));
                         capture(evidence,"leaders",()->advisor.leaders(day.minusDays(6),day,5));
                         capture(evidence,"shorts",()->growth.rank("SUBSCRIBERS","SHORT",from,day,5));
                         capture(evidence,"retention",()->{
@@ -74,12 +75,14 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"evergreen",()->growth.evergreen("VIDEO",day,10));
                         capture(evidence,"playlists",()->changes.playlists(null));
                         capture(evidence,"subscriberLeaders",()->growth.rank("SUBSCRIBERS","VIDEO",from,day,10));
+                        capture(evidence,"editorialDiscovery",()->discovery(shared,day));
                         capture(evidence,"videoAudit",()->audit(shared,day));
                         capture(evidence,"pendingComments",()->pendingComments(week.scheduledAt().atZoneSameInstant(ZoneId.of("Europe/Rome")).toLocalDate().minusDays(1)));
                     }
                     case "matteo-segalla" -> {
                         title="Ricavi e ottimizzazioni";
                         summary="Esamina ricavi stimati, RPM/CPM e risultati delle modifiche già applicate.";
+                        capture(evidence,"editorialDiscovery",()->discovery(shared,day));
                         capture(evidence,"revenue",()->growth.rank("REVENUE","ALL",from,day,10));
                         capture(evidence,"rpm",()->growth.rank("RPM","VIDEO",from,day,10));
                         capture(evidence,"recentOptimizations",()->edits.reviewRecent(1,5,false));
@@ -87,14 +90,7 @@ public class GrowthHubReportBuilder {
                     case "filippo" -> {
                         title="Copertine da migliorare";
                         summary="Miniature dei video lunghi da migliorare sulla base di impressioni e percentuale di clic. I dati insufficienti non giustificano una sostituzione.";
-                        capture(evidence,"thumbnailCandidates",()->{
-                            var audit=audit(shared,day);
-                            var candidates=audit.videos().stream().filter(r->r.priorityScore()>0&&r.peerCount()>=3
-                                    &&r.firstWeekImpressions()!=null&&r.firstWeekImpressions()>=500
-                                    &&r.firstWeekCtr()!=null&&r.benchmarkCtrMedian()!=null
-                                    &&r.firstWeekCtr()<r.benchmarkCtrMedian()*.8).limit(5).toList();
-                            return Map.of("candidates",candidates,"observations",audit.videos().stream().filter(r->r.firstWeekImpressions()!=null&&r.firstWeekCtr()!=null).filter(r->candidates.stream().noneMatch(c->c.video().videoId().equals(r.video().videoId()))).limit(5).toList(),"auditCoverage",audit.total(),"note","Confronto con video simili alla stessa età. Un CTR basso può dipendere anche da titolo e pubblico.");
-                        });
+                        capture(evidence,"thumbnailCandidates",()->discovery(shared,day));
                     }
                     case "pietro" -> {
                         title="Quando pubblicare le storie";
@@ -105,6 +101,7 @@ public class GrowthHubReportBuilder {
                         title="SEO, retention e contenuti";
                         summary="Individua ricerche, temi e video da ottimizzare, con interventi precisi su titolo o descrizione.";
                         capture(evidence,"search",()->growth.seo(from,day));
+                        capture(evidence,"editorialDiscovery",()->discovery(shared,day));
                         capture(evidence,"related",()->advisor.leaders(day.minusDays(6),day,3).stream().filter(v->"VIDEO".equals(v.video().format())).limit(2).map(v->growth.related(v.video().videoId(),5)).toList());
                         capture(evidence,"videoAudit",()->{
                             var report=audit(shared,day);
@@ -124,6 +121,10 @@ public class GrowthHubReportBuilder {
             }
         }
         return good==6?"READY":"PARTIAL";
+    }
+
+    private Object discovery(Map<String,Object> shared,LocalDate day) {
+        return shared.computeIfAbsent("editorialDiscovery",k->advisor.editorialDiscovery(day,edits.cooling()));
     }
 
     private PerformanceAdvisor.Audit audit(Map<String,Object> shared,LocalDate day) {
