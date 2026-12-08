@@ -33,7 +33,7 @@ const paths:Record<string,React.ReactNode> = {
 function Icon({name,size=21}:{name:string;size?:number}) {return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]||paths.spark}</svg>}
 const formatDate=(s?:string|null)=>{if(!s)return '—';const date=new Date(s);return Number.isNaN(date.getTime())?'—':new Intl.DateTimeFormat('it-IT',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Rome'}).format(date)};
 const nameInitials=(s:string)=>s.split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase();
-const kindLabel=(t:Task)=>({MANUAL:'Attività manuale',VIDEO_TITLE:'Titolo YouTube',VIDEO_DESCRIPTION:'Descrizione YouTube',COMMENT_REPLY:'Commenti YouTube'}[t.kind]||'Attività');
+const kindLabel=(t:Task)=>(({MANUAL:'Attività manuale',VIDEO_TITLE:'Titolo YouTube',VIDEO_DESCRIPTION:'Descrizione YouTube',COMMENT_REPLY:'Commenti YouTube'} as Record<string,string>)[t.kind]||'Attività');
 const state=(t:Task)=>t.feedback?.executionStatus||t.status;
 const expired=(t:Task)=>!!t.expiresAt&&Date.parse(t.expiresAt)<=Date.now();
 const pending=(t:Task)=>t.status==='PENDING'&&!expired(t);
