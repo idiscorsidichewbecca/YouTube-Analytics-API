@@ -17,7 +17,7 @@ COPY src ./src
 COPY --from=ui-build /ui/dist/ ./src/main/resources/static/hub/
 
 # Gate deploys on the persistent caption cache and client regression tests.
-RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubCoordinatorTest,GrowthHubTaskFeedbackTest
+RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubCoordinatorTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest
 
 
 FROM eclipse-temurin:21-jre-jammy
