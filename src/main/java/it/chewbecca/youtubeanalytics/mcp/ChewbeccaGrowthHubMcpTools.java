@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.ArrayList;
 import it.chewbecca.youtubeanalytics.chatgpt.OpenAiFileDownloadService;
 import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailImages;
+import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailService;
 import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailStyleReferences;
 import java.util.Map;
 
@@ -24,7 +25,7 @@ import static it.chewbecca.youtubeanalytics.mcp.ChewbeccaStudioMcpSupport.Mode.*
 @ConditionalOnProperty(name={"app.mcp.enabled","app.growth-hub.enabled"},havingValue="true")
 public class ChewbeccaGrowthHubMcpTools {
     @Bean
-    List<SyncToolSpecification> chewbeccaGrowthHubTools(GrowthHubStore store,GrowthHubCoordinator hub,ObjectMapper json,OpenAiFileDownloadService files,
+    List<SyncToolSpecification> chewbeccaGrowthHubTools(GrowthHubStore store,GrowthHubCoordinator hub,ObjectMapper json,OpenAiFileDownloadService files,ThumbnailService thumbnails,
             @Value("${app.mcp.public-url}") String url) {
         var tool=new ChewbeccaStudioMcpSupport(json,url);
         return List.of(
@@ -84,6 +85,15 @@ public class ChewbeccaGrowthHubMcpTools {
             tool.tool("chewbecca_hub_stage_caption",DATA+"Registra per Matteo Galli una nuova traccia VTT tradotta completa con identici timestamp della sorgente verificata, massimo 32 KiB. Nessun upload prima di approvazione.",
                 Map.of("week_id",text(),"video_id",text(),"source_track_id",text(),"language",text(),"name",text(),"vtt",text(),"reason",text()),List.of("week_id","video_id","source_track_id","language","name","vtt","reason"),APPROVAL,
                 args->out(hub.stageCaption(required(args,"week_id"),required(args,"video_id"),required(args,"source_track_id"),required(args,"language"),required(args,"name"),required(args,"vtt"),required(args,"reason")))),
+            tool.tool("chewbecca_hub_current_thumbnail",DATA+"""
+                Restituisce la vera miniatura YouTube attuale di un video lungo pubblico del canale,
+                come contenuto JPEG. Solo lettura, nessuna generazione o modifica. Usa l'immagine
+                per osservazioni visive concrete, non per dedurre causalità dalle metriche.
+                """,Map.of("video_id",text()),List.of("video_id"),READ,args->{
+                    String id=required(args,"video_id");
+                    byte[] image=thumbnails.currentImage(id);
+                    return new Output(Map.of("videoId",id,"source","youtube_current","mimeType","image/jpeg","bytes",image.length),List.of(image),true);
+                }),
             tool.tool("chewbecca_hub_thumbnail_references",DATA+"""
                 Legge il preset grafico ufficiale e i dieci nomi dei JPEG originali inclusi nel JAR.
                 Senza file restituisce l'elenco; con file restituisce un singolo JPEG originale come
