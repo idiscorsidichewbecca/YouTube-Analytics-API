@@ -6,6 +6,14 @@ import static org.assertj.core.api.Assertions.*;
 import static it.chewbecca.youtubeanalytics.growthhub.GrowthHubStore.Schedule;
 
 class GrowthHubCoordinatorTest {
+    @Test void rolePolicyAllowsOnlyExecutableAssignedActions() {
+        for(String member:java.util.List.of("simone","matteo-galli","matteo-segalla","nicola","filippo"))
+            assertThat(GrowthHubCoordinator.supportsAction(member,"VIDEO_DESCRIPTION")).isTrue();
+        assertThat(GrowthHubCoordinator.supportsAction("matteo-galli","COMMENT_REPLY")).isTrue();
+        assertThat(GrowthHubCoordinator.supportsAction("pietro","COMMENT_REPLY")).isFalse();
+        assertThat(GrowthHubCoordinator.supportsAction("pietro","VIDEO_TITLE")).isFalse();
+        assertThat(GrowthHubCoordinator.supportsAction("nicola","MANUAL")).isFalse();
+    }
     @Test void defaultScheduleUsesRomeAndNextDayExecution() {
         var schedule = new Schedule(7, LocalTime.of(15,0), LocalTime.of(7,0), true,1);
         var key = GrowthHubCoordinator.weekKey(LocalDate.of(2026,12,13));
