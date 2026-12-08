@@ -28,12 +28,13 @@ public class GrowthHubReportBuilder {
     private final CommunityManager comments;
     private final InstagramAnalyticsService instagram;
     private final YouTubePublicationCalendar calendar;
+    private final GrowthHubMemoryGuard memory;
 
     public GrowthHubReportBuilder(GrowthHubStore store,PerformanceAdvisor advisor,ChannelGrowthService growth,
                                   VideoOptimizationService edits,CommunityManager comments,InstagramAnalyticsService instagram,
-                                  YouTubePublicationCalendar calendar) {
+                                  YouTubePublicationCalendar calendar,GrowthHubMemoryGuard memory) {
         this.store=store;this.advisor=advisor;this.growth=growth;this.edits=edits;
-        this.comments=comments;this.instagram=instagram;this.calendar=calendar;
+        this.comments=comments;this.instagram=instagram;this.calendar=calendar;this.memory=memory;
     }
 
     /** One sequential run, six independent reports, one bounded payload per person. */
@@ -101,7 +102,7 @@ public class GrowthHubReportBuilder {
                         title="Instagram e community";
                         summary="Controlla i contenuti Instagram e i commenti YouTube che attendono una risposta.";
                         capture(evidence,"instagram",()->instagram.summary(from,day));
-                        capture(evidence,"pendingComments",()->pendingComments(tasks,day));
+                        capture(evidence,"pendingComments",()->pendingComments(week.scheduledAt().atZoneSameInstant(ZoneId.of("Europe/Rome")).toLocalDate().minusDays(1)));
                         tasks.add(TaskInput.manual("channel","pietro:stories","Organizza le storie della settimana","Prepara quiz, dibattiti e promozioni delle prossime uscite senza generazione automatica di immagini."));
                         tasks.add(TaskInput.manual("channel","pietro:comments","Verifica i commenti senza risposta","Rispondi ai commenti pertinenti, evita spam e provocazioni. Le bozze automatiche devono essere approvate singolarmente."));
                     }
@@ -138,7 +139,7 @@ public class GrowthHubReportBuilder {
         return (PerformanceAdvisor.Audit)shared.computeIfAbsent("videos",k->advisor.audit("VIDEO",day.minusDays(83),day,1,10,edits.cooling()));
     }
 
-    private Object pendingComments(List<TaskInput> tasks,LocalDate day) {
+    private Object pendingComments(LocalDate day) {
         // Use the previous seven Italian calendar days. Never retain author identifiers or raw text in a report.
         String cursor=null;int scanned=0;
         Map<String,Map<String,String>> pending=new LinkedHashMap<>();
@@ -157,6 +158,10 @@ public class GrowthHubReportBuilder {
 
     private void capture(Map<String,Object> evidence,String name,Supplier<?> load) {
         try {
+            if(!memory.available()) {
+                evidence.put(name,Map.of("status","UNAVAILABLE","note","Memoria container sopra soglia; approfondire dopo."));
+                return;
+            }
             var v=load.get();
             evidence.put(name,v==null?Map.of("status","UNAVAILABLE"):v);
         } catch(RuntimeException e) {
