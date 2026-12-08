@@ -1,5 +1,6 @@
 package it.chewbecca.youtubeanalytics.growthhub;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
@@ -66,7 +67,12 @@ public class GrowthHubStore {
     public record Report(String id,String weekId,String memberId,String status,String title,String summary,JsonNode evidence) {}
     public record Task(String id,String weekId,String memberId,String kind,String targetId,String title,String reason,
                        String beforeText,String afterText,String sourceId,Integer sourceRevision,String sourceChoice,
-                       String status,int revision,OffsetDateTime decidedAt,OffsetDateTime completedAt,String resultCode) {}
+                       String status,int revision,OffsetDateTime decidedAt,OffsetDateTime executionStartedAt,OffsetDateTime completedAt,String resultCode) {
+        @JsonProperty("feedback")
+        public GrowthHubTaskFeedback feedback() {
+            return GrowthHubTaskFeedback.of(kind,status,decidedAt,resultCode);
+        }
+    }
     public record TaskInput(String kind,String targetId,String key,String title,String reason,String beforeText,
                             String afterText,String sourceId,Integer sourceRevision,String sourceChoice) {
         public static TaskInput manual(String target,String key,String title,String reason) {
@@ -87,7 +93,7 @@ public class GrowthHubStore {
                 r.getString("target_id"),r.getString("title"),r.getString("reason"),r.getString("before_text"),
                 r.getString("after_text"),r.getString("source_id"),r.getObject("source_revision",Integer.class),
                 r.getString("source_choice"),r.getString("status"),r.getInt("revision"),
-                r.getObject("decided_at",OffsetDateTime.class),r.getObject("completed_at",OffsetDateTime.class),r.getString("result_code"));
+                r.getObject("decided_at",OffsetDateTime.class),r.getObject("execution_started_at",OffsetDateTime.class),r.getObject("completed_at",OffsetDateTime.class),r.getString("result_code"));
     }
     private Report report(java.sql.ResultSet r,int i) throws java.sql.SQLException {
         try {
@@ -220,7 +226,7 @@ public class GrowthHubStore {
             } else if(!List.of("PENDING","APPROVED","REJECTED").contains(task.status()))
                 throw new ResponseStatusException(CONFLICT,"Attività non modificabile");
             db.update("update gh_task set status=?,revision=revision+1,decided_at=?,decided_by=?,completed_at=? where id=? and revision=?",
-                    decision,now(),member.id(),"DONE".equals(decision)?now():null,id,revision);
+                    decision,"DONE".equals(decision)?task.decidedAt():now(),member.id(),"DONE".equals(decision)?now():null,id,revision);
             var result=findTask(id);audit(result,member.id(),decision);return result;
         });
     }
@@ -252,13 +258,26 @@ public class GrowthHubStore {
     }
 
     // Only the isolated Hub database is affected. Uncertain writes are never automatically replayed.
+    public void recoverExecution() {
+        var time=now();
+        tx.executeWithoutResult(t->{
+            var interrupted=db.query("""
+                    update gh_task set status='UNKNOWN',result_code='INTERRUPTED',completed_at=?,revision=revision+1
+                    where status='EXECUTING' and execution_started_at<? returning *
+                    """,GrowthHubStore::task,time,time.minusHours(2));
+            interrupted.forEach(task->audit(task,task.memberId(),"UNKNOWN"));
+            var expired=db.query("""
+                    update gh_task set status='EXPIRED',result_code='WINDOW_EXPIRED',completed_at=?,revision=revision+1
+                    where kind<>'MANUAL' and ((status='PENDING' and week_id in(select id from gh_week where execute_at<=?))
+                    or (status='APPROVED' and week_id in(select id from gh_week where execute_at<=?))) returning *
+                    """,GrowthHubStore::task,time,time,time.minusHours(24));
+            expired.forEach(task->audit(task,task.memberId(),"EXPIRED"));
+        });
+    }
+
     public void maintenance() {
-        db.update("update gh_task set status='UNKNOWN',result_code='INTERRUPTED',revision=revision+1 where status='EXECUTING' and execution_started_at<?",now().minusHours(2));
+        recoverExecution();
         db.update("update gh_week set status='FAILED',finished_at=? where status='GENERATING' and created_at<?",now(),now().minusHours(2));
-        db.update("""
-                update gh_task set status='EXPIRED',revision=revision+1 where kind<>'MANUAL' and status in ('PENDING','APPROVED')
-                and week_id in(select id from gh_week where execute_at<?)
-                """,now().minusHours(24));
         db.update("delete from gh_week where expires_at<=?",now());
     }
 }

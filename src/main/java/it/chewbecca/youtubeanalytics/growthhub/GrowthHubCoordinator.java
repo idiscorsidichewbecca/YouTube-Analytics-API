@@ -1,6 +1,9 @@
 package it.chewbecca.youtubeanalytics.growthhub;
 
 import it.chewbecca.youtubeanalytics.community.CommunityManager;
+import it.chewbecca.youtubeanalytics.client.GoogleApiException;
+import it.chewbecca.youtubeanalytics.client.YouTubeStudioClient;
+import it.chewbecca.youtubeanalytics.exception.YoutubeNotConnectedException;
 import it.chewbecca.youtubeanalytics.performance.PerformanceAdvisor;
 import it.chewbecca.youtubeanalytics.performance.VideoOptimizationService;
 import jakarta.annotation.PostConstruct;
@@ -98,6 +101,7 @@ public class GrowthHubCoordinator {
             refreshedWeeks=Instant.EPOCH;
         }
         if(Duration.between(refreshedWeeks,clock.instant()).compareTo(Duration.ofHours(1))>=0) {
+            store.recoverExecution();
             knownWeeks=store.weeks();refreshedWeeks=clock.instant();
         }
         boolean due=knownWeeks.stream().anyMatch(w->List.of("READY","PARTIAL").contains(w.status())
@@ -179,7 +183,7 @@ public class GrowthHubCoordinator {
                         case "PUBLISHED" -> "APPLIED";
                         case "WOULD_PUBLISH" -> "DRY_RUN";
                         case "UNREPLYABLE","ALREADY_REPLIED","OTHER_BATCH_PENDING" -> "STALE";
-                        case "UNKNOWN" -> "UNKNOWN";
+                        case "UNKNOWN","NO_OUTCOME" -> "UNKNOWN";
                         default -> "FAILED";
                     };
                 }
@@ -187,7 +191,17 @@ public class GrowthHubCoordinator {
         }catch(RuntimeException e) {
             // Conservative: the downstream call may have reached YouTube. Human review, never automatic retry.
             log.warn("growth_hub_execute task={} exception={}",t.id(),e.getClass().getSimpleName());
-            state="UNKNOWN";code="MANUAL_REVIEW_REQUIRED";
+            if(e instanceof YoutubeNotConnectedException) {
+                state="FAILED";code="NOT_CONNECTED";
+            } else if(e instanceof GoogleApiException google && YouTubeStudioClient.quota(google)) {
+                state="FAILED";code="QUOTA";
+            } else if(e instanceof GoogleApiException google && (google.getStatusCode()==401||google.getStatusCode()==403)) {
+                state="FAILED";code="AUTHORIZATION";
+            } else if(e instanceof GoogleApiException google && google.getStatusCode()==404) {
+                state="FAILED";code="NOT_FOUND";
+            } else {
+                state="UNKNOWN";code="MANUAL_REVIEW_REQUIRED";
+            }
         }
         store.finishTask(t,state,code);
     }
