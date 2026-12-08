@@ -64,8 +64,9 @@ final class ChewbeccaStudioMcpSupport {
                 List<McpSchema.Content> content = new ArrayList<>();
                 content.add(new McpSchema.TextContent(json.writeValueAsString(output.value())));
                 for (int i = 0; i < output.images().size(); i++) {
-                    content.add(new McpSchema.TextContent("Opzione " + (char) ('A' + i)));
-                    var encoded = Base64.getEncoder().encodeToString(ThumbnailImages.preview(output.images().get(i)));
+                    content.add(new McpSchema.TextContent(output.originalImages() ? "Riferimento originale" : "Opzione " + (char) ('A' + i)));
+                    var encoded = Base64.getEncoder().encodeToString(output.originalImages()
+                            ? output.images().get(i) : ThumbnailImages.preview(output.images().get(i)));
                     content.add(new McpSchema.ImageContent(null, encoded, "image/jpeg"));
                 }
                 return new McpSchema.CallToolResult(content, false, json.valueToTree(output.value()), null);
@@ -160,7 +161,9 @@ final class ChewbeccaStudioMcpSupport {
     static Output out(Object value) { return new Output(value, List.of()); }
 
     enum Mode { READ, DRAFT, APPROVAL, WRITE }
-    record Output(Object value, List<byte[]> images) {}
+    record Output(Object value, List<byte[]> images, boolean originalImages) {
+        Output(Object value, List<byte[]> images) { this(value, images, false); }
+    }
     @FunctionalInterface interface Action {
         Output apply(Map<String, Object> args) throws IOException;
     }
