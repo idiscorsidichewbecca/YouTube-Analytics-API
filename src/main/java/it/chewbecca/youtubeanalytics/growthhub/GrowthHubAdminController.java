@@ -51,14 +51,6 @@ public class GrowthHubAdminController {
     public ResponseEntity<?> disable(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String username) {
         mutate(auth,header);store.disableLogin(username);return response(Map.of("status","OK"));
     }
-    @PostMapping("/members/{id}/rotate-token")
-    public ResponseEntity<?> rotate(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String id) {
-        mutate(auth,header);return response(store.rotateToken(id));
-    }
-    @PostMapping("/members/{id}/revoke-token")
-    public ResponseEntity<?> revoke(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String id) {
-        mutate(auth,header);store.revokeToken(id);return response(Map.of("memberId",id,"status","REVOKED"));
-    }
     private static ResponseEntity<?> response(Object body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
