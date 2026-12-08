@@ -40,6 +40,8 @@ public class GrowthHubCoordinator {
     private final TimedCaptionGrowthService captions;
     private final ChannelGrowthService growth;
     private final GrowthHubMemoryGuard memory;
+    private final GrowthHubChannelScore channelScore;
+    private Instant nextScoreCheck=Instant.EPOCH;
     private final Clock clock;
     private final boolean dryRun;
     private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor(
@@ -53,9 +55,9 @@ public class GrowthHubCoordinator {
     public GrowthHubCoordinator(GrowthHubStore store,GrowthHubReportBuilder reports,PerformanceAdvisor advisor,
                                 VideoOptimizationService edits,CommunityManager community,GrowthHubMemoryGuard memory,
                                 Clock clock,@Value("${app.growth-hub.dry-run:true}") boolean dryRun,
-                                GrowthChannelChanges changes,TimedCaptionGrowthService captions,ChannelGrowthService growth) {
+                                GrowthChannelChanges changes,TimedCaptionGrowthService captions,ChannelGrowthService growth,GrowthHubChannelScore channelScore) {
         this.store=store;this.reports=reports;this.advisor=advisor;this.edits=edits;
-        this.community=community;this.memory=memory;this.clock=clock;this.dryRun=dryRun;this.changes=changes;this.captions=captions;this.growth=growth;
+        this.community=community;this.memory=memory;this.clock=clock;this.dryRun=dryRun;this.changes=changes;this.captions=captions;this.growth=growth;this.channelScore=channelScore;
     }
 
     @PostConstruct void start() { worker.scheduleWithFixedDelay(this::safeTick,10,60,TimeUnit.SECONDS); }
@@ -104,6 +106,10 @@ public class GrowthHubCoordinator {
         // A disabled admin schedule pauses both collection and execution; no action bypasses this setting.
         var s=config;
         if(!s.enabled()||!memory.available())return;
+        if(!clock.instant().isBefore(nextScoreCheck)) {
+            nextScoreCheck=clock.instant().plus(Duration.ofHours(6));
+            try{channelScore.refreshIfNeeded();}catch(RuntimeException e){log.warn("growth_hub_score unavailable exception={}",e.getClass().getSimpleName());}
+        }
         var key=weekKey(now.toLocalDate());
         var scheduled=scheduledAt(key,s);
         var execute=executionAt(key,s);
