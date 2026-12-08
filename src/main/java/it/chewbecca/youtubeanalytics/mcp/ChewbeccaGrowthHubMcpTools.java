@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.ArrayList;
 import it.chewbecca.youtubeanalytics.chatgpt.OpenAiFileDownloadService;
 import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailImages;
+import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailStyleReferences;
 import java.util.Map;
 
 import static it.chewbecca.youtubeanalytics.mcp.ChewbeccaStudioMcpSupport.*;
@@ -83,6 +84,18 @@ public class ChewbeccaGrowthHubMcpTools {
             tool.tool("chewbecca_hub_stage_caption",DATA+"Registra per Matteo Galli una nuova traccia VTT tradotta completa con identici timestamp della sorgente verificata, massimo 32 KiB. Nessun upload prima di approvazione.",
                 Map.of("week_id",text(),"video_id",text(),"source_track_id",text(),"language",text(),"name",text(),"vtt",text(),"reason",text()),List.of("week_id","video_id","source_track_id","language","name","vtt","reason"),APPROVAL,
                 args->out(hub.stageCaption(required(args,"week_id"),required(args,"video_id"),required(args,"source_track_id"),required(args,"language"),required(args,"name"),required(args,"vtt"),required(args,"reason")))),
+            tool.tool("chewbecca_hub_thumbnail_references",DATA+"""
+                Legge il preset grafico ufficiale e i dieci nomi dei JPEG originali inclusi nel JAR.
+                Senza file restituisce l'elenco; con file restituisce un singolo JPEG originale come
+                contenuto immagine MCP, non un URL o una descrizione. Scegli riferimenti coerenti
+                con il tema del video e usa il contenuto visivo reale nella generazione.
+                Non modifica dati e non richiede accesso a GitHub.
+                """,Map.of("file",strings(ThumbnailStyleReferences.names().toArray(String[]::new))),List.of(),READ,args->{
+                    String name=str(args,"file");
+                    if(name==null)return out(Map.of("preset",ThumbnailStyleReferences.preset(),"references",ThumbnailStyleReferences.names()));
+                    byte[] image=ThumbnailStyleReferences.read(name);
+                    return new Output(Map.of("file",name,"mimeType","image/jpeg","bytes",image.length,"source","classpath"),List.of(image),true);
+                }),
             tool.tool("chewbecca_hub_stage_thumbnail",DATA+"""
                 Registra tre immagini reali generate da ChatGPT per Filippo, video lungo pubblico, nessuna pubblicazione.
                 Prima verifica metriche, stile ufficiale, miniatura corrente, storico e assenza di proposte concorrenti.
