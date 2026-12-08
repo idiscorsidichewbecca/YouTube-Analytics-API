@@ -74,6 +74,44 @@ public class ThumbnailService {
                 style);
     }
 
+    /** Read actual provider thumbnail for visual editorial advice. Never sends OAuth credentials to CDN. */
+    public byte[] currentImage(String videoId) throws IOException {
+        var video = requireLongVideo(videoId);
+        if (!"public".equals(video.privacyStatus())) throw new IllegalArgumentException("Video pubblico richiesto");
+        if (video.thumbnailUrl() == null) throw new IllegalStateException("Miniatura non disponibile");
+        var uri = checkedThumbnailUri(videoId, video.thumbnailUrl());
+        var connection = (java.net.HttpURLConnection) uri.toURL().openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(5000);
+        connection.setRequestProperty("Accept","image/jpeg");
+        try {
+            if (connection.getResponseCode() != 200) throw new IllegalStateException("Miniatura YouTube non recuperabile");
+            String type = connection.getContentType();
+            if (type == null || !type.toLowerCase(java.util.Locale.ROOT).startsWith("image/jpeg")) throw new IllegalStateException("Formato miniatura non supportato");
+            try (var in = connection.getInputStream()) {
+                byte[] bytes = in.readNBytes(1_048_577);
+                if (bytes.length > 1_048_576 || bytes.length < 4 || (bytes[0]&255)!=255 || (bytes[1]&255)!=216)
+                    throw new IllegalStateException("Miniatura non valida o oltre 1 MiB");
+                return bytes;
+            }
+        } finally { connection.disconnect(); }
+    }
+
+    static java.net.URI checkedThumbnailUri(String videoId,String url) {
+        if (videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}") || url == null)
+            throw new IllegalArgumentException("Video o URL non valido");
+        var uri = java.net.URI.create(url);
+        String host = uri.getHost();
+        String path = uri.getPath();
+        if (!"https".equals(uri.getScheme()) || !java.util.Set.of("i.ytimg.com","img.youtube.com").contains(host == null ? "" : host)
+                || uri.getPort() != -1 || uri.getUserInfo() != null || path == null
+                || !path.matches("/vi/" + videoId + "/[A-Za-z0-9_-]+[.]jpg")) {
+            throw new IllegalStateException("URL miniatura YouTube non supportato");
+        }
+        return uri;
+    }
+
     public DraftPreview stage(String videoId, List<byte[]> photos) {
         VideoMetadata video = requireLongVideo(videoId);
         requireMissing(video);
