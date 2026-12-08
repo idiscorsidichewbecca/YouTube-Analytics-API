@@ -212,6 +212,87 @@ public class PerformanceAdvisor {
                 "Priorità di approfondimento basata sull'opportunità di CTR nella prima settimana, copertura, campione e cooldown. Le visualizzazioni recenti danno contesto e ordinamento secondario.");
     }
 
+    /** Current editorial opportunities, independent of publication-year and first-week reach retention. */
+    public Map<String,Object> editorialDiscovery(LocalDate through,Set<String> cooling) {
+        LocalDate end=through.isAfter(lastConservativeDay())?lastConservativeDay():through;
+        LocalDate start=end.minusDays(6),priorEnd=start.minusDays(1),priorStart=priorEnd.minusDays(6);
+        String owner=channel();
+        var unique=new LinkedHashMap<String,VideoMetadata>();
+        for(var video:catalog.videos())if(eligible(video,owner)&&"VIDEO".equals(format(video))&&!published(video).isAfter(end))
+            unique.putIfAbsent(video.videoId(),video);
+        var inventory=List.copyOf(unique.values());
+        var ids=List.copyOf(unique.keySet());
+        var recent=analytics.advisorViewTotals(ids,start,end);
+        var previous=analytics.advisorViewTotals(ids,priorStart,priorEnd);
+        var chosen=new ArrayList<VideoMetadata>();
+        // Fixed per-group budget keeps the job lightweight even for a large catalog.
+        for(int group=0;group<3;group++){
+            final int cohort=group;
+            var pool=inventory.stream().filter(v->cohort(v,end)==cohort&&!cooling.contains(v.videoId()))
+                    .filter(v->cohort==0||recent.getOrDefault(v.videoId(),0L)>0||previous.getOrDefault(v.videoId(),0L)>0)
+                    .sorted(Comparator.comparingDouble((VideoMetadata v)->editorialPriority(v,end,recent,previous)).reversed()
+                            .thenComparing(VideoMetadata::publishedAt,Comparator.reverseOrder()))
+                    .limit(12).toList();
+            chosen.addAll(pool);
+        }
+        var reachData=new HashMap<String,ReachRepository.Reach>();
+        for(var v:chosen) {
+            var from=published(v).isAfter(start)?published(v):start;
+            reachData.put(v.videoId(),reach.reach(owner,v.videoId(),from,end));
+        }
+        var groups=new ArrayList<Map<String,Object>>();
+        for(int group=0;group<3;group++){
+            final int cohort=group;
+            var candidates=new ArrayList<Map<String,Object>>();
+            for(var v:chosen) {
+                if(cohort(v,end)!=cohort)continue;
+                String id=v.videoId();
+                Long views=recent.get(id),prior=previous.get(id);
+                var actual=reachData.get(id);
+                var peers=chosen.stream().filter(p->cohort(p,end)==cohort&&!p.videoId().equals(id)
+                                &&p.durationSeconds()>=v.durationSeconds()*.55&&p.durationSeconds()<=v.durationSeconds()*1.85)
+                        .map(p->reachData.get(p.videoId())).filter(p->"AVAILABLE".equals(p.ctrAvailability())&&p.impressions()!=null&&p.impressions()>=500)
+                        .map(ReachRepository.Reach::ctr).filter(Objects::nonNull).sorted().toList();
+                Double median=peers.size()>=3?percentile(peers,.5):null;
+                boolean measured=cohort!=0&&"AVAILABLE".equals(actual.ctrAvailability())&&actual.impressions()!=null
+                        &&actual.impressions()>=500&&median!=null&&actual.ctr()!=null&&actual.ctr()<median*.8;
+                boolean comparable= !published(v).isAfter(priorStart)&&views!=null&&prior!=null&&prior>=25;
+                boolean decline=comparable&&views<prior*.75;
+                var row=new LinkedHashMap<String,Object>();
+                row.put("video",view(v));row.put("videoId",id);row.put("title",v.title());
+                row.put("publishedAt",v.publishedAt().toString());
+                row.put("cohort",cohort==0?"NEW":cohort==1?"RECENT":"EVERGREEN");
+                row.put("recentViews",views);row.put("previousViews",comparable?prior:null);
+                row.put("impressions",actual.impressions());row.put("ctr",actual.ctr());
+                row.put("ctrAvailability",actual.ctrAvailability());row.put("benchmarkCtrMedian",median);row.put("peerCount",peers.size());
+                row.put("from",actual.from());row.put("to",end);
+                row.put("recommendationType",measured?"OPTIMIZE":cohort==0?"NEW_REVIEW":decline?"TEST":"RELAUNCH_REVIEW");
+                row.put("reason",measured?"CTR recente inferiore di almeno il 20% rispetto al campione comparabile.":cohort==0
+                        ?"Video appena pubblicato: controlla leggibilità e coerenza, senza modifiche premature."
+                        :decline?"Calo di visualizzazioni nelle due settimane complete. Il CTR può essere assente: non dimostra un problema di copertina."
+                        :"Video con traffico osservato: valuta un rilancio editoriale se l'argomento torna rilevante.");
+                row.put("recommendation","Per «"+v.title()+"»: prepara una variante che metta al centro il soggetto specifico del titolo, con un solo elemento dominante e una promessa leggibile su telefono. Confrontala con la miniatura esistente; non sostituirla automaticamente.");
+                candidates.add(row);
+            }
+            candidates.sort(Comparator.comparingInt((Map<String,Object> r)->"OPTIMIZE".equals(r.get("recommendationType"))?0:"TEST".equals(r.get("recommendationType"))?1:2));
+            groups.add(Map.of("cohort",cohort==0?"NEW":cohort==1?"RECENT":"EVERGREEN",
+                    "items",candidates.stream().limit(5).toList()));
+        }
+        return Map.of("groups",groups,"auditCoverage",inventory.size(),"shortlisted",chosen.size(),
+                "from",start,"to",end,"note","Catalogo deduplicato; fino a 12 candidati per fascia di età, massimo 5 suggerimenti per fascia. Dati mancanti non sono zero; cali di visualizzazioni non dimostrano causalità.");
+    }
+
+    private int cohort(VideoMetadata video,LocalDate day){
+        long age=ChronoUnit.DAYS.between(published(video),day);
+        return age<14?0:age<90?1:2;
+    }
+    private double editorialPriority(VideoMetadata v,LocalDate end,Map<String,Long> recent,Map<String,Long> previous){
+        long views=recent.getOrDefault(v.videoId(),0L),before=previous.getOrDefault(v.videoId(),0L);
+        if(cohort(v,end)==0)return ChronoUnit.DAYS.between(end.minusDays(14),published(v))*100+Math.log1p(views);
+        // Prefer actionable current traffic and meaningful loss in a comparable window.
+        return Math.log1p(Math.max(views,before))+Math.max(0,before-views)/(double)Math.max(1,before)*2;
+    }
+
     public List<WeeklyLeader> leaders(LocalDate from, LocalDate to, int limit) {
         LocalDate end = to.isAfter(lastConservativeDay()) ? lastConservativeDay() : to;
         if (end.isBefore(from)) return List.of();
