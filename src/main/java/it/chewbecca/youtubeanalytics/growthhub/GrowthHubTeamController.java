@@ -29,10 +29,21 @@ public class GrowthHubTeamController {
     public ResponseEntity<?> decide(@RequestHeader(value="X-Growth-Token",required=false) String token,
                                      @PathVariable String id,@RequestBody Decision request) {
         var member=store.sessionMember(token);
-        return response(store.decide(member,id,request.revision(),request.decision()));
+        return response(store.decide(member,id,request.revision(),request.decision(),request.choice()));
+    }
+    @GetMapping("/tasks/{id}/thumbnail/{choice}")
+    public ResponseEntity<byte[]> thumbnail(@RequestHeader(value="X-Growth-Token",required=false) String token,
+                                             @PathVariable String id,@PathVariable String choice) {
+        var member=store.sessionMember(token);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .contentType(org.springframework.http.MediaType.IMAGE_JPEG)
+                .header("X-Content-Type-Options","nosniff")
+                .body(store.thumbnailImage(member,id,choice));
     }
     private static ResponseEntity<?> response(Object body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
-    public record Decision(int revision,String decision) {}
+    public record Decision(int revision,String decision,String choice) {
+        public Decision(int revision,String decision){this(revision,decision,null);}
+    }
 }

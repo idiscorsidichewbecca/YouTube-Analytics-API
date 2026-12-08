@@ -38,6 +38,24 @@ public final class ThumbnailImages {
         }
     }
 
+    public static byte[] boundedJpeg(byte[] normalized) throws IOException {
+        if(normalized.length<=400000)return normalized;
+        BufferedImage image=ImageIO.read(new ByteArrayInputStream(normalized));
+        if(image==null||image.getWidth()!=1280||image.getHeight()!=720)throw new IllegalArgumentException("JPEG non normalizzato");
+        for(float quality:new float[]{.82f,.72f,.62f,.52f,.42f,.32f}){
+            var writer=ImageIO.getImageWritersByFormatName("jpeg").next();
+            try(var out=new ByteArrayOutputStream();var stream=ImageIO.createImageOutputStream(out)){
+                writer.setOutput(stream);
+                var params=writer.getDefaultWriteParam();
+                params.setCompressionMode(javax.imageio.ImageWriteParam.MODE_EXPLICIT);
+                params.setCompressionQuality(quality);
+                writer.write(null,new javax.imageio.IIOImage(image,null,null),params);
+                stream.flush();
+                if(out.size()<=400000)return out.toByteArray();
+            }finally{writer.dispose();}
+        }
+        throw new IllegalArgumentException("Copertina oltre 400 KB dopo compressione");
+    }
     public static byte[] preview(byte[] jpeg) throws IOException {
         return fit(ImageIO.read(new ByteArrayInputStream(jpeg)), 480, 270);
     }

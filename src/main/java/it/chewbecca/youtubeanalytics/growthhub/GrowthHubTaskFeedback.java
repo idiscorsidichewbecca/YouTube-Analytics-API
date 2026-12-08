@@ -37,6 +37,7 @@ public record GrowthHubTaskFeedback(String approvalStatus,String executionStatus
     private static String success(String kind,String code) {
         if(Set.of("ALREADY_APPLIED","RECONCILED").contains(code)) return "La modifica risulta già registrata o è stata riconciliata; non è stata duplicata.";
         return switch(kind) {
+            case "VIDEO_THUMBNAIL" -> "YouTube ha accettato la copertina selezionata; le immagini temporanee sono state eliminate.";
             case "VIDEO_TITLE" -> "YouTube ha accettato l’aggiornamento del titolo approvato.";
             case "VIDEO_DESCRIPTION" -> "YouTube ha accettato l’aggiornamento della descrizione approvata.";
             case "COMMENT_REPLY" -> "La pubblicazione della risposta è stata confermata.";
