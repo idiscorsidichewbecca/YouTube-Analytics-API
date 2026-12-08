@@ -1,0 +1,163 @@
+import React, {useEffect, useRef, useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import './style.css';
+
+type Member = {id:string;name:string;responsibility:string;active:boolean};
+type Report = {id:string;weekId:string;status:string;title:string;summary:string;evidence:Record<string,unknown>};
+type Feedback = {approvalStatus:string;executionStatus:string;label:string;message:string;attentionRequired:boolean};
+type Task = {id:string;weekId:string;kind:string;targetId:string;title:string;reason:string;beforeText:string|null;afterText:string|null;status:string;revision:number;createdAt:string;expiresAt:string;executionDueAt:string|null;decidedAt:string|null;completedAt:string|null;feedback:Feedback};
+type Overview = {member:Member;reports:Report[];tasks:Task[];activeCount:number;limit:number};
+type Schedule = {day:number;reportTime:string;executionTime:string;enabled:boolean;revision:number};
+type Status = {schedule:Schedule;dryRun:boolean};
+type Session = {mode:'member'|'admin';header:string};
+type Tab = 'tasks'|'reports'|'results'|'settings';
+
+const paths:Record<string,React.ReactNode> = {
+ home:<><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></>,
+ chart:<><path d="M3 3v18h18M7 15l4-4 4 2 6-7"/><path d="M17 6h4v4"/></>,
+ check:<><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></>,
+ settings:<><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/><circle cx="12" cy="12" r="7"/></>,
+ refresh:<><path d="M20 11a8 8 0 0 0-14-5L3 9m0-5v5h5m-4 4a8 8 0 0 0 14 5l3-3m0 5v-5h-5"/></>,
+ arrow:<path d="m9 18 6-6-6-6"/>,
+ spark:<><path d="M12 2 9 9l-7 3 7 3 3 7 3-7 7-3-7-3z"/><path d="M19 2v4m-2-2h4"/></>,
+ clock:<><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
+ close:<path d="m6 6 12 12M18 6 6 18"/>,
+ users:<><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 5"/></>,
+ logout:<><path d="M10 4H4v16h6m4-4 4-4-4-4m-5 4h12"/></>,
+ film:<><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 8 6 4-6 4z"/></>,
+ menu:<><path d="M4 6h16M4 12h16M4 18h16"/></>,
+ warning:<><path d="M12 3 2 21h20z"/><path d="M12 9v4m0 4h.01"/></>,
+ lock:<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></>,
+ copy:<><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></>
+};
+function Icon({name,size=21}:{name:string;size?:number}) {return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]||paths.spark}</svg>}
+const formatDate=(s?:string|null)=>{if(!s)return '—';const date=new Date(s);return Number.isNaN(date.getTime())?'—':new Intl.DateTimeFormat('it-IT',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Rome'}).format(date)};
+const nameInitials=(s:string)=>s.split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase();
+const kindLabel=(t:Task)=>({MANUAL:'Attività manuale',VIDEO_TITLE:'Titolo YouTube',VIDEO_DESCRIPTION:'Descrizione YouTube',COMMENT_REPLY:'Commenti YouTube'}[t.kind]||'Attività');
+const state=(t:Task)=>t.feedback?.executionStatus||t.status;
+const expired=(t:Task)=>!!t.expiresAt&&Date.parse(t.expiresAt)<=Date.now();
+const pending=(t:Task)=>t.status==='PENDING'&&!expired(t);
+const ongoing=(t:Task)=>['APPROVED','EXECUTING'].includes(t.status)&&!(t.kind==='MANUAL'&&expired(t));
+const dayCount=(t:Task)=>Math.max(0,Math.ceil((Date.parse(t.expiresAt)-Date.now())/86400000));
+function tone(t:Task){if(t.feedback.attentionRequired||t.status==='EXPIRED'||(t.status==='PENDING'&&expired(t)))return 'warn';if(['SUCCEEDED','COMPLETED'].includes(state(t)))return 'good';if(state(t)==='FAILED')return 'warn';return 'neutral'}
+async function api<T>(url:string,session:Session,method='GET',body?:unknown):Promise<T>{
+ const headers:Record<string,string>={'Accept':'application/json'};
+ if(session.mode==='admin'){headers.Authorization=session.header;headers['X-Growth-Admin']='true'}else headers['X-Growth-Token']=session.header;
+ if(body!==undefined)headers['Content-Type']='application/json';
+ const response=await fetch(url,{method,headers,cache:'no-store',credentials:'omit',body:body===undefined?undefined:JSON.stringify(body)});
+ if(!response.ok){
+  if(response.status===401||response.status===403)throw Error('Accesso non valido o autorizzazione mancante.');
+  if(response.status===409)throw Error('La proposta è cambiata, scaduta o ha raggiunto il limite. Aggiorna la schermata.');
+  if(response.status===404)throw Error('Elemento non disponibile. Potrebbe essere stato rimosso.');
+  throw Error('Il servizio non è disponibile in questo momento. Riprova.');
+ }
+ if(!response.headers.get('content-type')?.includes('application/json'))throw Error('Accesso non valido. Verifica le credenziali.');
+ return response.json();
+}
+function Brand(){return <div className="brand"><div className="brand-mark"><Icon name="spark" size={23}/></div><div><strong>CHEWBECCA</strong><small>STUDIO / GROWTH HUB</small></div></div>}
+function App(){
+ const [session,setSession]=useState<Session|null>(null);
+ const [mode,setMode]=useState<'member'|'admin'>('member');
+ const [token,setToken]=useState(''),[user,setUser]=useState(''),[password,setPassword]=useState('');
+ const [data,setData]=useState<Overview|null>(null),[members,setMembers]=useState<Member[]>([]),[profile,setProfile]=useState('');
+ const [config,setConfig]=useState<Status|null>(null);
+ const [tab,setTab]=useState<Tab>('tasks'),[filter,setFilter]=useState<'all'|'pending'|'ongoing'>('all');
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[toast,setToast]=useState('');
+ const [selected,setSelected]=useState<Task|null>(null),[confirm,setConfirm]=useState<'APPROVED'|'REJECTED'|'DONE'|null>(null);
+ const [issued,setIssued]=useState<{memberId:string;token:string}|null>(null);
+ const runId=useRef(0);
+ const timer=useRef<number|undefined>(undefined);
+ const notify=(s:string)=>{setToast(s);window.clearTimeout(timer.current);timer.current=window.setTimeout(()=>setToast(''),3600)};
+ useEffect(()=>()=>{window.clearTimeout(timer.current);runId.current++},[]);
+ async function load(s:Session,id?:string,show=true){
+  const rid=++runId.current;if(show)setBusy(true);setError('');
+  try{
+   if(s.mode==='admin'){
+    const [list,status]=await Promise.all([api<Member[]>('/admin/growth-hub/members',s),api<Status>('/admin/growth-hub/status',s)]);
+    const target=id||list.find(m=>m.id==='simone')?.id||list[0]?.id;
+    if(!target)throw Error('Nessun profilo disponibile.');
+    const next=await api<Overview>('/admin/growth-hub/members/'+encodeURIComponent(target)+'/overview',s);
+    if(rid!==runId.current)return;
+    setMembers(list);setConfig(status);setProfile(target);setData(next);
+   }else{
+    const next=await api<Overview>('/growth-hub/me',s);
+    if(rid!==runId.current)return;
+    setProfile(next.member.id);setData(next);setMembers([]);setConfig(null);
+   }
+   setSession(s);setToken('');setUser('');setPassword('');
+  }catch(e){if(rid===runId.current)setError(e instanceof Error?e.message:'Errore imprevisto')}
+  finally{if(rid===runId.current)setBusy(false)}
+ }
+ async function login(e:React.FormEvent){e.preventDefault();setError('');
+  try{const s:Session=mode==='member'?{mode:'member',header:token.trim()}:{mode:'admin',header:'Basic '+btoa(String.fromCharCode(...new TextEncoder().encode(user+':'+password)))};
+   await load(s);
+  }catch{setError('Credenziali non valide.')}
+ }
+ function logout(){runId.current++;setSession(null);setData(null);setMembers([]);setConfig(null);setProfile('');setSelected(null);setIssued(null);setError('');setToast('');setBusy(false);setTab('tasks')}
+ async function decide(){
+  if(!session||session.mode!=='member'||!selected||!confirm)return;
+  setBusy(true);setError('');
+  try{
+   await api('/growth-hub/tasks/'+encodeURIComponent(selected.id)+'/decision',session,'POST',{revision:selected.revision,decision:confirm});
+   notify(confirm==='REJECTED'?'Proposta scartata.':confirm==='DONE'?'Attività completata.':'Proposta approvata.');
+   setConfirm(null);setSelected(null);await load(session,profile,false);
+  }catch(e){setError(e instanceof Error?e.message:'Operazione non riuscita');setConfirm(null)}
+  finally{setBusy(false)}
+ }
+ async function saveSchedule(e:React.FormEvent){e.preventDefault();if(!session||session.mode!=='admin'||!config)return;
+  setBusy(true);setError('');
+  try{const updated=await api<Schedule>('/admin/growth-hub/schedule',session,'PUT',config.schedule);setConfig({...config,schedule:updated});notify('Pianificazione salvata.')}
+  catch(e){setError(e instanceof Error?e.message:'Errore');}finally{setBusy(false)}
+ }
+ async function issue(member:Member){if(!session||session.mode!=='admin')return;
+  if(member.active&&!window.confirm('Il vecchio codice di accesso non funzionerà più. Generarne uno nuovo?'))return;
+  setBusy(true);setError('');setIssued(null);
+  try{const r=await api<{memberId:string;token:string}>('/admin/growth-hub/members/'+encodeURIComponent(member.id)+'/rotate-token',session,'POST');setIssued(r);setMembers(x=>x.map(m=>m.id===member.id?{...m,active:true}:m));notify('Codice personale generato.')}
+  catch(e){setError(e instanceof Error?e.message:'Errore')}finally{setBusy(false)}
+ }
+ async function revoke(member:Member){if(!session||session.mode!=='admin'||!window.confirm('Disattivare l’accesso di '+member.name+'?'))return;
+  setBusy(true);setError('');try{await api('/admin/growth-hub/members/'+encodeURIComponent(member.id)+'/revoke-token',session,'POST');setMembers(x=>x.map(m=>m.id===member.id?{...m,active:false}:m));setIssued(null);notify('Accesso disattivato.')}catch(e){setError(e instanceof Error?e.message:'Errore')}finally{setBusy(false)}
+ }
+ const isAdmin=session?.mode==='admin';
+ if(!session||!data)return <main className="login-page"><Brand/><div className="login-hero"><span className="eyebrow"><Icon name="spark" size={15}/> IL TUO TEAM, PIÙ FORTE</span><h1>Facciamo<br/>crescere il<br/><em>canale.</em></h1><p>Le opportunità giuste. Le azioni chiare. Tutti nella stessa direzione.</p></div><section className="login-box"><h2>Entra nel tuo spazio</h2><p className="muted">Accedi per vedere i tuoi report e le tue attività.</p><div className="seg"><button className={mode==='member'?'active':''} onClick={()=>{setMode('member');setError('')}}>Team</button><button className={mode==='admin'?'active':''} onClick={()=>{setMode('admin');setError('')}}>Admin</button></div><form onSubmit={login}>{mode==='member'?<label>Codice personale<input type="password" autoComplete="off" placeholder="Inserisci il codice ricevuto" value={token} onChange={e=>setToken(e.target.value)} required/></label>:<><label>Nome utente<input autoComplete="username" value={user} onChange={e=>setUser(e.target.value)} required/></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/></label></>}{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy?'Accesso in corso…':'Entra nel Growth Hub'} <Icon name="arrow"/></button></form><p className="footnote"><Icon name="lock" size={14}/> Accesso riservato ai membri del team.</p></section></main>;
+ const tasks=data.tasks;
+ const pendingTasks=tasks.filter(pending),ongoingTasks=tasks.filter(ongoing),finished=tasks.filter(t=>!pending(t)&&!ongoing(t));
+ const visible=filter==='pending'?pendingTasks:filter==='ongoing'?ongoingTasks:[...pendingTasks,...ongoingTasks];
+ const latest=data.reports[0];
+ const attention=finished.filter(t=>t.feedback.attentionRequired).length;
+ return <div className="app">
+  <header className="top"><Brand/><div className="top-actions"><button title="Aggiorna" aria-label="Aggiorna" className="icon-btn" disabled={busy} onClick={()=>void load(session,profile)}><Icon name="refresh"/></button><button className="icon-btn" aria-label="Esci" title="Esci" onClick={logout}><Icon name="logout"/></button></div></header>
+  <main className="page">
+   {isAdmin&&<section className="profile-switch"><div className="switch-label"><Icon name="users" size={18}/><span>VISTA ADMIN · SOLA LETTURA</span></div><label className="sr-only" htmlFor="profile">Scegli un profilo</label><select id="profile" value={profile} disabled={busy} onChange={e=>{setSelected(null);setConfirm(null);setFilter('all');void load(session,e.target.value)}}>{members.map(m=><option key={m.id} value={m.id}>{m.name} — {m.responsibility}</option>)}</select></section>}
+   <section className="greeting"><div><div className="eyebrow">IL TUO SPAZIO DI CRESCITA</div><h1>{isAdmin?data.member.name:'Ciao, '+data.member.name.split(' ')[0]}<span className="gold">.</span></h1><p>{data.member.responsibility}</p></div><div className="avatar">{nameInitials(data.member.name)}</div></section>
+   {error&&<div className="error" role="alert">{error}</div>}{busy&&<div className="loading" role="status">Aggiornamento in corso…</div>}
+   {tab==='tasks'&&<>
+    <section className="hero-card"><div className="eyebrow">LA TUA SETTIMANA</div><div className="hero-number"><strong>{pendingTasks.length}</strong><span>proposte<br/>da valutare</span></div><div className="meter" role="progressbar" aria-valuenow={data.activeCount} aria-valuemax={data.limit} aria-valuemin={0}><span style={{width:Math.min(100,data.activeCount/data.limit*100)+'%'}}/></div><div className="hero-caption"><span>{data.activeCount} di {data.limit} attività attive</span><span>15 giorni per decidere</span></div></section>
+    <div className="quick-stats"><button onClick={()=>setFilter('ongoing')}><Icon name="clock"/><strong>{ongoingTasks.length}</strong><span>In programma</span></button><button onClick={()=>setTab('results')}><Icon name="check"/><strong>{finished.filter(t=>['COMPLETED','SUCCEEDED'].includes(state(t))).length}</strong><span>Completate</span></button><button onClick={()=>setTab('results')}><Icon name="warning"/><strong>{attention}</strong><span>Da verificare</span></button></div>
+    <div className="section-title"><h2>Le tue attività</h2><small>{visible.length}</small></div><div className="chips">{([{id:'all',label:'Tutte'},{id:'pending',label:'Da approvare'},{id:'ongoing',label:'In programma'}] as const).map(f=><button key={f.id} className={filter===f.id?'active':''} onClick={()=>setFilter(f.id)}>{f.label}</button>)}</div>
+    {visible.length? <div className="task-grid">{visible.map(t=><TaskCard key={t.id} t={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Sei in pari!" message={latest?'Non ci sono attività in questa sezione.':'Il primo report sarà disponibile dopo l’esecuzione settimanale.'}/>}
+   </>}
+   {tab==='reports'&&<><div className="section-title"><h2>Report settimanali</h2></div><p className="muted">Le metriche e gli approfondimenti per il tuo ruolo. I dati non disponibili sono indicati nel report.</p>{data.reports.length?data.reports.map(r=><ReportCard key={r.id} report={r}/>):<Empty icon="chart" title="Nessun report ancora" message="I report appariranno qui dopo la raccolta settimanale."/>}</>}
+   {tab==='results'&&<><div className="section-title"><h2>Risultati</h2><small>{finished.length}</small></div><p className="muted">Qui trovi il riscontro delle attività effettuate e quelle che richiedono attenzione.</p>{finished.length?<div className="task-grid">{finished.map(t=><TaskCard key={t.id} t={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessun esito ancora" message="Dopo l’esecuzione, vedrai qui ogni risultato con la relativa spiegazione."/>}</>}
+   {tab==='settings'&&isAdmin&&config&&<><div className="section-title"><h2>Amministrazione</h2></div><section className="panel"><div className="panel-heading"><Icon name="settings"/><h3>Pianificazione</h3></div><p className="muted">Orari italiani. L’esecuzione avviene il giorno successivo al report; le approvazioni tardive passano alla finestra settimanale seguente.</p>{config.dryRun&&<div className="notice"><Icon name="warning" size={18}/> Modalità simulazione attiva: nessuna nuova modifica su YouTube.</div>}<form onSubmit={saveSchedule}><label>Giorno del report<select value={config.schedule.day} onChange={e=>setConfig({...config,schedule:{...config.schedule,day:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><div className="two"><label>Ora report<input type="time" required value={config.schedule.reportTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,reportTime:e.target.value}})}/></label><label>Ora esecuzione<input type="time" required value={config.schedule.executionTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,executionTime:e.target.value}})}/></label></div><label className="toggle"><div><strong>Automazione settimanale</strong><span>{config.schedule.enabled?'Attiva':'In pausa'}</span></div><input type="checkbox" checked={config.schedule.enabled} onChange={e=>setConfig({...config,schedule:{...config.schedule,enabled:e.target.checked}})}/></label><button className="primary full" disabled={busy}>Salva impostazioni</button></form></section><section className="panel"><div className="panel-heading"><Icon name="users"/><h3>Accessi del team</h3></div><p className="muted">Genera un codice personale e consegnalo in privato alla persona. Il codice non viene mostrato nuovamente.</p>{members.map(m=><div key={m.id} className="member-row"><div className="small-avatar">{nameInitials(m.name)}</div><div className="member-info"><strong>{m.name}</strong><small>{m.active?'Accesso attivo':'Non attivo'}</small><div className="member-actions"><button disabled={busy} onClick={()=>void issue(m)}>{m.active?'Rigenera codice':'Attiva accesso'}</button>{m.active&&<button disabled={busy} onClick={()=>void revoke(m)}>Disattiva</button>}</div></div></div>)}{issued&&<div className="code-box"><strong>Codice per {members.find(m=>m.id===issued.memberId)?.name}</strong><code>{issued.token}</code><button className="secondary full" onClick={()=>void navigator.clipboard.writeText(issued.token).then(()=>notify('Codice copiato.')).catch(()=>notify('Seleziona e copia il codice manualmente.'))}><Icon name="copy"/> Copia codice</button><button className="text-button" onClick={()=>setIssued(null)}>Nascondi</button></div>}</section></>}
+   <footer className="footer-note">CHEWBECCA STUDIO <span>·</span> Un passo alla volta, insieme.</footer>
+  </main>
+  <nav className="bottom" aria-label="Navigazione principale">{([{id:'tasks',icon:'home',label:'Attività'},{id:'reports',icon:'chart',label:'Report'},{id:'results',icon:'check',label:'Risultati'},...(isAdmin?[{id:'settings',icon:'settings',label:'Admin'}]:[])] as {id:Tab;icon:string;label:string}[]).map(t=><button key={t.id} aria-current={tab===t.id?'page':undefined} className={tab===t.id?'active':''} onClick={()=>{setTab(t.id);setSelected(null);setConfirm(null);setError('')}}><Icon name={t.icon}/><span>{t.label}</span>{t.id==='results'&&attention>0&&<b className="dot"/>}</button>)}</nav>
+  {selected&&<div className="overlay" onClick={()=>{if(!busy){setSelected(null);setConfirm(null)}}}><section role="dialog" aria-modal="true" aria-label="Dettaglio attività" className="sheet" onClick={e=>e.stopPropagation()}><div className="sheet-top"><span className="eyebrow">{kindLabel(selected)}</span><button aria-label="Chiudi dettaglio" className="icon-btn" onClick={()=>{setSelected(null);setConfirm(null)}}><Icon name="close"/></button></div><h2>{selected.title}</h2><span className={'pill '+tone(selected)}>{selected.status==='PENDING'&&expired(selected)?'Scaduta':selected.feedback.label}</span><h3>Perché te lo proponiamo</h3><p className="preserve">{selected.reason}</p>{selected.beforeText!==null&&<div className="comparison"><small>ATTUALE</small><p className="preserve">{selected.beforeText}</p></div>}{selected.afterText!==null&&<div className="comparison proposed"><small>PROPOSTA</small><p className="preserve">{selected.afterText}</p></div>}<div className="feedback"><Icon name={selected.feedback.attentionRequired?'warning':'check'}/><div><strong>{selected.feedback.label}</strong><p>{selected.feedback.message}</p></div></div><div className="dates"><div><span>Proposta</span><strong>{formatDate(selected.createdAt)}</strong></div><div><span>Scadenza decisione</span><strong>{formatDate(selected.expiresAt)}</strong></div>{selected.executionDueAt&&<div><span>Esecuzione prevista</span><strong>{formatDate(selected.executionDueAt)}</strong></div>}{selected.completedAt&&<div><span>Esito registrato</span><strong>{formatDate(selected.completedAt)}</strong></div>}</div>{selected.kind==='MANUAL'&&selected.targetId!=='channel'&&/^[A-Za-z0-9_-]{11}$/.test(selected.targetId)&&<a className="secondary full" href={'https://www.youtube.com/watch?v='+encodeURIComponent(selected.targetId)} target="_blank" rel="noreferrer">Apri il video <Icon name="arrow"/></a>}{isAdmin?<div className="notice">Vista amministratore: solo il responsabile può approvare o scartare.</div>:confirm?<div className="confirmation"><strong>{confirm==='REJECTED'?'Scartare definitivamente questa proposta?':confirm==='DONE'?'Confermi di aver completato l’attività?':'Confermi questa proposta esatta?'}</strong><p>{confirm==='REJECTED'?'Verrà eliminata dalla lista delle attività.':selected.kind==='MANUAL'?'L’attività rimane manuale.':'La modifica verrà accodata alla prossima esecuzione utile.'}</p><div className="two"><button className="secondary" disabled={busy} onClick={()=>setConfirm(null)}>Annulla</button><button className={confirm==='REJECTED'?'danger':'primary'} disabled={busy} onClick={()=>void decide()}>{busy?'Attendi…':'Conferma'}</button></div></div>:pending(selected)?<div className="two"><button className="secondary" onClick={()=>setConfirm('REJECTED')}>Scarta</button><button className="primary" onClick={()=>setConfirm('APPROVED')}>Approva</button></div>:selected.status==='APPROVED'&&selected.kind==='MANUAL'&&!expired(selected)?<div className="two"><button className="secondary" onClick={()=>setConfirm('REJECTED')}>Scarta</button><button className="primary" onClick={()=>setConfirm('DONE')}>Completata</button></div>:selected.status==='APPROVED'&&selected.executionDueAt&&Date.parse(selected.executionDueAt)>Date.now()?<button className="secondary full" onClick={()=>setConfirm('REJECTED')}>Revoca e scarta</button>:null}{error&&<div className="error" role="alert">{error}</div>}</section></div>}
+  {toast&&<div className="toast" role="status"><Icon name="check"/>{toast}</div>}
+ </div>
+}
+function TaskCard({t,onOpen}:{t:Task;onOpen:()=>void}){return <button className="task-card" onClick={onOpen}><div className="task-top"><div className="task-icon"><Icon name={t.kind==='MANUAL'?'spark':t.kind==='COMMENT_REPLY'?'users':'film'}/></div><div className="task-content"><span className="task-kind">{kindLabel(t)}</span><h3>{t.title}</h3></div><Icon name="arrow" size={19}/></div><p className="line-clamp">{t.reason}</p><div className="task-bottom"><span className={'pill '+tone(t)}>{t.status==='PENDING'&&expired(t)?'Scaduta':t.feedback.label}</span>{pending(t)?<span className={dayCount(t)<=2?'deadline urgent':'deadline'}><Icon name="clock" size={15}/>{dayCount(t)} g</span>:t.executionDueAt&&t.status==='APPROVED'?<span className="deadline"><Icon name="clock" size={15}/>{new Intl.DateTimeFormat('it-IT',{day:'numeric',month:'short',timeZone:'Europe/Rome'}).format(new Date(t.executionDueAt))}</span>:null}</div>{t.feedback.attentionRequired&&<div className="result-note">{t.feedback.message}</div>}</button>}
+function Empty({icon,title,message}:{icon:string;title:string;message:string}){return <div className="empty"><div className="empty-icon"><Icon name={icon} size={29}/></div><h3>{title}</h3><p>{message}</p></div>}
+const words:Record<string,string>={from:'Dal',to:'Al',dataNote:'Nota sui dati',leaders:'Video più visti',shorts:'Shorts',calendar:'Calendario',channel:'Canale',evergreen:'Video evergreen',subscriberLeaders:'Iscritti',videoAudit:'Analisi video',revenue:'Ricavi',rpm:'RPM',recentOptimizations:'Ottimizzazioni recenti',thumbnailCandidates:'Copertine da valutare',instagram:'Instagram',pendingComments:'Commenti senza risposta',search:'Ricerche e SEO',status:'Stato',note:'Nota',views:'Visualizzazioni',title:'Titolo',impressions:'Impressioni',firstWeekCtr:'CTR prima settimana',benchmarkCtrMedian:'CTR mediano',video:'Video',candidates:'Candidati',auditCoverage:'Video analizzati',items:'Elementi',rows:'Dati',data:'Dati',metric:'Metrica',value:'Valore',estimatedMinutesWatched:'Minuti guardati',subscribersGained:'Iscritti acquisiti',averageViewPercentage:'Percentuale media visualizzata',averageViewDuration:'Durata media',pendingCandidates:'Commenti candidati',scanned:'Commenti esaminati',complete:'Scansione completa',priorityScore:'Priorità',firstWeekImpressions:'Impressioni prima settimana',peerCount:'Video comparabili',periodViews:'Visualizzazioni nel periodo',recentViews:'Visualizzazioni recenti'};
+const hiddenKeys=new Set(['videoId','threadId','commentId','channelId','thumbnailUrl','url','profile_picture_url','mediaUrl','permalink','id','formatConfidence']);
+function readable(key:string){return words[key]||key.replace(/([a-z])([A-Z])/g,'$1 $2').replaceAll('_',' ')}
+function displayValue(value:unknown,key:string):string{if(value==null)return 'Non disponibile';if(typeof value==='boolean')return value?'Sì':'No';if(typeof value==='number')return /ctr/i.test(key)?new Intl.NumberFormat('it-IT',{style:'percent',maximumFractionDigits:2}).format(value):new Intl.NumberFormat('it-IT',{maximumFractionDigits:2}).format(value);if(value==='UNAVAILABLE')return 'Non disponibile';if(value==='AVAILABLE')return 'Disponibile';return String(value)}
+function Evidence({value,field='',depth=0}:{value:unknown;field?:string;depth?:number}):React.ReactNode{
+ if(depth>6)return <span className="muted">Dettaglio aggiuntivo non mostrato.</span>;
+ if(Array.isArray(value)){if(!value.length)return <span className="muted">Nessun dato.</span>;return <div className="evidence-array">{value.slice(0,25).map((v,i)=><div className="evidence-item" key={i}><Evidence value={v} depth={depth+1}/></div>)}{value.length>25&&<small>Mostrati 25 elementi di {value.length}.</small>}</div>}
+ if(value&&typeof value==='object'){const entries=Object.entries(value as Record<string,unknown>).filter(([k])=>!hiddenKeys.has(k));return <div className="evidence-list">{entries.map(([k,v])=>v!==null&&typeof v==='object'?<details key={k}><summary>{readable(k)}</summary><Evidence value={v} field={k} depth={depth+1}/></details>:<div className="metric-row" key={k}><span>{readable(k)}</span><strong>{displayValue(v,k)}</strong></div>)}</div>}
+ return <span>{displayValue(value,field)}</span>
+}
+function ReportCard({report:r}:{report:Report}){const data=r.evidence||{};return <article className="panel report"><div className="eyebrow">REPORT PERSONALIZZATO</div><h3>{r.title}</h3><span className={'pill '+(r.status==='READY'?'good':'warn')}>{r.status==='READY'?'Disponibile':r.status==='PARTIAL'?'Dati parziali':'Non disponibile'}</span><p>{r.summary}</p>{typeof data.from==='string'&&typeof data.to==='string'&&<div className="report-period">{data.from} → {data.to}</div>}{Object.entries(data).filter(([k])=>!['from','to'].includes(k)).map(([k,v])=><details className="report-section" key={k}><summary><span>{readable(k)}</span><Icon name="arrow" size={17}/></summary><Evidence value={v} field={k}/></details>)}</article>}
+createRoot(document.getElementById('root')!).render(<App/>);
