@@ -272,32 +272,34 @@ function Empty({icon,title,message}:{icon:string;title:string;message:string}){r
 type StorySlot={kind:string;time:string;samples:number;medianReach:number|null;confidence:string;basis:string};
 type StoryDay={date:string;weekday:string;slots:StorySlot[];note:string};
 type Timing={status?:string;sampleCount?:number;days?:StoryDay[];note?:string;explorationHours?:string[]};
-type CoverRow={videoId?:string;title?:string;video?:{videoId?:string;title?:string};firstWeekImpressions?:number|null;firstWeekCtr?:number|null;benchmarkCtrMedian?:number|null;peerCount?:number;recommendation?:string};
-type CoverEvidence={status?:string;candidates?:CoverRow[];observations?:CoverRow[];auditCoverage?:number;note?:string};
+type CoverRow={videoId?:string;title?:string;video?:{videoId?:string;title?:string};firstWeekImpressions?:number|null;firstWeekCtr?:number|null;benchmarkCtrMedian?:number|null;peerCount?:number;recommendation?:string;reason?:string;recommendationType?:string;recentViews?:number|null;previousViews?:number|null;impressions?:number|null;ctr?:number|null;ctrAvailability?:string;from?:string;to?:string};
+type CoverEvidence={status?:string;candidates?:CoverRow[];observations?:CoverRow[];groups?:{cohort:string;items:CoverRow[]}[];auditCoverage?:number;shortlisted?:number;note?:string;from?:string;to?:string};
 function CoverAdvisor({report}:{report?:Report}){
  const evidence=report?.evidence?.thumbnailCandidates as CoverEvidence|undefined;
- const rows=evidence?.candidates||[];
- const qualified=(r:CoverRow)=>typeof r.firstWeekImpressions==='number'&&r.firstWeekImpressions>=500&&typeof r.firstWeekCtr==='number'&&typeof r.benchmarkCtrMedian==='number'&&r.benchmarkCtrMedian>0&&(r.peerCount||0)>=3&&r.firstWeekCtr<r.benchmarkCtrMedian*.8;
- const suggestions=rows.filter(qualified);
- const observations=[...rows.filter(r=>!qualified(r)),...(evidence?.observations||[])].slice(0,5);
- const num=(n:number|null|undefined)=>typeof n==='number'?new Intl.NumberFormat('it-IT').format(n):'Non disponibile';
- const ctr=(n:number|null|undefined)=>typeof n==='number'?new Intl.NumberFormat('it-IT',{style:'percent',maximumFractionDigits:2}).format(n):'Non disponibile';
- function Cover({item:r,suggest}:{item:CoverRow;suggest:boolean}){
+ const groups=evidence?.groups||[{cohort:'RECENT',items:[...(evidence?.candidates||[]),...(evidence?.observations||[])]}];
+ const count=groups.reduce((sum,g)=>sum+g.items.filter(r=>Boolean(r.recommendation)).length,0);
+ const hasRows=groups.some(g=>g.items.length>0);
+ const num=(n:number|null|undefined)=>typeof n==='number'?new Intl.NumberFormat('it-IT').format(n):'—';
+ const ctr=(n:number|null|undefined)=>typeof n==='number'?new Intl.NumberFormat('it-IT',{style:'percent',maximumFractionDigits:2}).format(n):'—';
+ const labels:Record<string,string>={OPTIMIZE:'Copertina da migliorare',TEST:'Prova una nuova variante',NEW_REVIEW:'Controllo dei nuovi video',RELAUNCH_REVIEW:'Occasione di rilancio'};
+ const titles:Record<string,string>={NEW:'Appena pubblicati',RECENT:'Video recenti',EVERGREEN:'Video storici da rilanciare'};
+ function Cover({item:r}:{item:CoverRow}){
   const id=r.video?.videoId||r.videoId;
   const title=r.video?.title||r.title||'Video del canale';
   const valid=typeof id==='string'&&/^[A-Za-z0-9_-]{11}$/.test(id);
+  const delta=typeof r.recentViews==='number'&&typeof r.previousViews==='number'&&r.previousViews>0?(r.recentViews/r.previousViews-1)*100:null;
   return <article className="panel cover-card">{valid&&<img className="cover-preview" src={'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg'} alt={'Copertina attuale: '+title} loading="lazy"/>}
-  <h3>{title}</h3><span className={'pill '+(suggest?'warn':'neutral')}>{suggest?'Da valutare per una nuova copertina':'Da monitorare'}</span>
-  <div className="cover-metrics"><div><small>Copertura iniziale</small><strong>{num(r.firstWeekImpressions)}</strong><small>volte mostrata</small></div><div><small>Percentuale di clic</small><strong>{ctr(r.firstWeekCtr)}</strong><small>prima settimana</small></div><div><small>Video simili</small><strong>{ctr(r.benchmarkCtrMedian)}</strong><small>{num(r.peerCount)} confronti</small></div></div>
-  <h4>Perché {suggest?'te la consigliamo':'aspettiamo'}</h4>
-  <p>{suggest?'La percentuale di clic è almeno il 20% sotto la mediana dei video simili. Una nuova copertina potrebbe migliorare la capacità di attirare clic. Anche titolo e pubblico possono influire.':'Non ci sono prove sufficienti per attribuire il risultato alla copertina. Non consigliamo una sostituzione sulla base di questi dati.'}</p>
-  {suggest&&<><h4>Come migliorarla</h4><p>{r.recommendation||'Rendi il soggetto principale ben riconoscibile anche su telefono, usa un testo breve e leggibile e un contrasto netto. Mantieni la promessa del video.'}</p></>}
+  <h3>{title}</h3><span className={'pill '+(r.recommendationType==='OPTIMIZE'?'warn':'neutral')}>{labels[r.recommendationType||'']||'In attesa di analisi AI'}</span>
+  <div className="cover-metrics"><div><small>Visualizzazioni recenti</small><strong>{num(r.recentViews)}</strong><small>{delta===null?'Confronto non disponibile':(delta>0?'+':'')+fmt(delta)+'% vs settimana prima'}</small></div><div><small>Impressioni recenti</small><strong>{num(r.impressions)}</strong><small>volte mostrata</small></div><div><small>Percentuale di clic</small><strong>{ctr(r.ctr)}</strong><small>{r.ctrAvailability==='AVAILABLE'?'Dati disponibili':r.ctrAvailability==='PARTIAL'?'Dati parziali':'Non disponibile'}</small></div></div>
+  {r.firstWeekImpressions!=null&&<small>Prima settimana: {num(r.firstWeekImpressions)} impressioni · CTR {ctr(r.firstWeekCtr)}</small>}
+  <h4>Perché intervenire</h4><p>{r.reason||'Opportunità editoriale da verificare: non abbiamo dati sufficienti per attribuire il risultato alla miniatura.'}</p>
+  {r.recommendation&&<><h4>Idea per la copertina</h4><p>{r.recommendation}</p></>}
   {valid&&<a className="cover-video-link" href={'https://www.youtube.com/watch?v='+id} target="_blank" rel="noopener noreferrer">Apri il video <Icon name="arrow" size={18}/></a>}</article>
  }
- return <section className="cover-advisor"><div className="hero-card"><h2>Copertine</h2><div className="hero-caption"><span>{suggestions.length} suggerimenti</span><span>{typeof evidence?.auditCoverage==='number'?evidence.auditCoverage+' video esaminati':'Dati parziali'}</span></div></div>
- <div className="section-title"><h2>Copertine consigliate</h2></div>{suggestions.length?<div className="cover-list">{suggestions.map((r,i)=><Cover key={r.video?.videoId||r.videoId||i} item={r} suggest={true}/>)}</div>:<Empty icon="film" title="Nessuna sostituzione consigliata" message="Non abbiamo ancora dati sufficienti per individuare una copertina da cambiare con sicurezza."/>}
- {observations.length>0&&<><div className="section-title"><h2>Video da monitorare</h2></div><div className="cover-list">{observations.map((r,i)=><Cover key={r.video?.videoId||r.videoId||i} item={r} suggest={false}/>)}</div></>}
- <div className="notice"><Icon name="chart" size={18}/><span>Le immagini sono mostrate da YouTube. Nessuna copertina viene modificata o caricata da questa schermata. I suggerimenti si aggiornano con il report settimanale.</span></div></section>
+ return <section className="cover-advisor"><div className="hero-card"><h2>Copertine</h2><div className="hero-caption"><span>{count} idee editoriali</span><span>{typeof evidence?.auditCoverage==='number'?evidence.auditCoverage+' video esaminati':'Dati parziali'}</span></div></div>
+ {groups.filter(g=>g.items.length>0).map(g=><section key={g.cohort}><div className="section-title"><h2>{titles[g.cohort]||'Video'}</h2></div><div className="cover-list">{g.items.map((r,i)=><Cover key={r.video?.videoId||r.videoId||i} item={r}/>)}</div></section>)}
+ {!hasRows&&<Empty icon="film" title="In attesa della prossima analisi" message="Le idee per le copertine compariranno dopo la raccolta ChatGPT."/>}
+ <div className="notice"><Icon name="chart" size={18}/><span>Le idee sono suggerimenti editoriali. Se mancano dati sul CTR, una variante è un test, non una diagnosi. Nessuna miniatura viene cambiata dall'app.</span></div></section>
 }
 function StoryTiming({report}:{report?:Report}){
  const timing=report?.evidence?.storyTiming as Timing|undefined;
