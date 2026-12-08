@@ -351,7 +351,7 @@ public class GrowthHubStore {
                 GrowthHubStore::task,memberId,weekId,now());
     }
 
-    public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit) {}
+    public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore) {}
     public Overview overview(String memberId) {
         var member=member(memberId);
         var tasks=db.query("""
@@ -359,7 +359,7 @@ public class GrowthHubStore {
                 where t.member_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind<>'MANUAL'
                 order by t.created_at desc,t.id limit 100
                 """,GrowthHubStore::task,memberId,now());
-        return new Overview(member,reports(memberId),tasks,activeCount(memberId),MAX_PROPOSALS);
+        return new Overview(member,reports(memberId),tasks,activeCount(memberId),MAX_PROPOSALS,channelScore());
     }
 
     private int activeCount(String member) {
@@ -386,7 +386,7 @@ public class GrowthHubStore {
                 select count(*) from gh_task t join gh_week w on w.id=t.week_id
                 where t.dedupe_key=? and w.expires_at>? and (
                     t.status='UNKNOWN' or (t.status='PENDING' and t.expires_at>?) or t.status='EXECUTING'
-                    or (t.kind in ('VIDEO_TITLE','VIDEO_DESCRIPTION') and t.status='APPLIED' and t.completed_at>?)
+                    or (t.kind<>'COMMENT_REPLY' and t.kind<>'MANUAL' and t.status='APPLIED' and t.completed_at>?)
                     or (t.status='APPROVED' and ((t.kind='MANUAL' and t.expires_at>?)
                         or (t.kind<>'MANUAL' and t.execution_due_at>?))))
                 """,Integer.class,key,now(),now(),now().minusDays(14),now(),now().minusHours(24));
@@ -423,7 +423,15 @@ public class GrowthHubStore {
         return findTask(id);
     }
 
-    public Task stage(Week week,String member,TaskInput input) {
+    public Task stage(Week week,String member,TaskInput input) { return stage(week,member,input,null); }
+    public Task stage(Week week,String member,TaskInput input,Object payload) {
+        String encoded=null;
+        if(payload!=null) {
+            try { encoded=json.writeValueAsString(payload); }
+            catch(Exception e) { throw new IllegalArgumentException("Bozza non serializzabile",e); }
+            if(encoded.getBytes(StandardCharsets.UTF_8).length>65536)throw new IllegalArgumentException("Bozza oltre 64 KiB");
+        }
+        final String durable=encoded;
         if(!GrowthHubCoordinator.supportsAction(member,input.kind())||input.beforeText()==null||input.afterText()==null||input.afterText().isBlank()||input.beforeText().equals(input.afterText()))
             throw new ResponseStatusException(BAD_REQUEST,"Serve una modifica automatica concreta con prima e dopo differenti");
         return tx.execute(s->{
@@ -433,8 +441,31 @@ public class GrowthHubStore {
             lockMember(member);
             assertCanStage(locked,member,input.key());
             if(unchangedExpired(member,input))throw new ResponseStatusException(CONFLICT,"Proposta scaduta identica: serve una nuova valutazione basata sui dati attuali");
-            return insertTask(locked,member,input);
+            var task=insertTask(locked,member,input);
+            if(durable!=null)db.update("update gh_task set durable_payload=? where id=?",durable,task.id());
+            return task;
         });
+    }
+    /** Read only an execution-claimed revision; never expose payloads through team APIs. */
+    public <T> T executionPayload(Task task,Class<T> type) {
+        String body=db.queryForObject("select durable_payload from gh_task where id=? and status='EXECUTING' and revision=?",String.class,task.id(),task.revision());
+        if(body==null)throw new IllegalStateException("Bozza persistente mancante");
+        try { return json.readValue(body,type); } catch(Exception e) { throw new IllegalStateException("Bozza persistente non valida",e); }
+    }
+
+    public void saveChannelScore(String channel, Object score) {
+        try {
+            String encoded=json.writeValueAsString(score);
+            if(encoded.getBytes(StandardCharsets.UTF_8).length>16384)throw new IllegalArgumentException("Score oltre limite");
+            db.update("insert into gh_channel_score(id,channel_id,evidence_json,updated_at) values(1,?,?,?) on conflict(id) do update set channel_id=excluded.channel_id,evidence_json=excluded.evidence_json,updated_at=excluded.updated_at",channel,encoded,now());
+        }catch(Exception e){throw new IllegalStateException("Valutazione canale non salvata",e);}
+    }
+
+    public JsonNode channelScore() {
+        var rows=db.query("select evidence_json from gh_channel_score where id=1 and channel_id=(select channel_id from gh_week order by week_start desc limit 1)",(r,i)->{
+            try{return json.readTree(r.getString(1));}catch(Exception e){throw new IllegalStateException("Valutazione non valida",e);}
+        });
+        return rows.isEmpty()?json.createObjectNode():rows.getFirst();
     }
     private Task findTask(String id) {
         return one(db.query("select * from gh_task where id=?",GrowthHubStore::task,id),"Attività non trovata");
@@ -513,11 +544,12 @@ public class GrowthHubStore {
             var claimed=findTask(t.id());audit(claimed,t.memberId(),"EXECUTING");return Optional.of(claimed);
         });
     }
-    public void finishTask(Task t,String state,String code) {
+    public void finishTask(Task t,String state,String code) { finishTask(t,state,code,null); }
+    public void finishTask(Task t,String state,String code,String providerId) {
         if(!Set.of("APPLIED","DRY_RUN","STALE","FAILED","UNKNOWN").contains(state))throw new IllegalArgumentException("Stato finale non valido");
         tx.executeWithoutResult(s->{
-            int n=db.update("update gh_task set status=?,result_code=?,completed_at=?,revision=revision+1 where id=? and status='EXECUTING' and revision=?",
-                    state,code,now(),t.id(),t.revision());
+            int n=db.update("update gh_task set status=?,result_code=?,provider_result_id=?,completed_at=?,revision=revision+1 where id=? and status='EXECUTING' and revision=?",
+                    state,code,providerId,now(),t.id(),t.revision());
             if(n==1){
                 audit(findTask(t.id()),t.memberId(),state);
                 if("APPLIED".equals(state))db.update("update gh_week set expires_at=greatest(expires_at,?) where id=?",now().plusDays(28),t.weekId());
