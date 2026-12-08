@@ -9,7 +9,7 @@ RUN mvn -B -DskipTests dependency:go-offline
 COPY src ./src
 
 # Gate deploys on the persistent caption cache and client regression tests.
-RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest
+RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest
 
 
 FROM eclipse-temurin:21-jre-jammy
