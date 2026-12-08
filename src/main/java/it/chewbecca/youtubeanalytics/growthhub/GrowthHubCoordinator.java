@@ -134,18 +134,30 @@ public class GrowthHubCoordinator {
         return w;
     }
 
+    static boolean supportsAction(String member,String kind) {
+        if(member==null||kind==null)return false;
+        if("COMMENT_REPLY".equals(kind))return "pietro".equals(member);
+        return Set.of("simone","matteo-galli","matteo-segalla","filippo","nicola").contains(member)
+                &&Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(kind);
+    }
+
     public Task stageVideo(String weekId,String videoId,String action,String reason,List<String> options,String choice) {
+        return stageVideo(weekId,"nicola",videoId,action,reason,options,choice);
+    }
+
+    public Task stageVideo(String weekId,String member,String videoId,String action,String reason,List<String> options,String choice) {
         var w=openWeek(weekId);
+        if(!supportsAction(member,"VIDEO_"+action))throw new ResponseStatusException(BAD_REQUEST,"Modifica non supportata per questo profilo");
         if(!List.of("TITLE","DESCRIPTION").contains(action))throw new IllegalArgumentException("Solo titoli e descrizioni; copertine manuali");
         int selected=List.of("A","B","C").indexOf(choice);
         if(selected<0||selected>=options.size())throw new IllegalArgumentException("Seleziona un'alternativa esatta");
-        store.assertCanStage(w,"nicola","video:"+videoId);
+        store.assertCanStage(w,member,"video:"+videoId);
         var draft=edits.prepare(videoId,action,reason,options,List.of());
         String proposed=draft.options().get(selected);
         var input=new TaskInput("VIDEO_"+action,videoId,"video:"+videoId,
                 action.equals("TITLE")?"Aggiorna il titolo":"Aggiorna la descrizione",reason,
                 draft.previous(),proposed,draft.id(),draft.revision(),choice);
-        return store.stage(w,"nicola",input);
+        return store.stage(w,member,input);
     }
 
     public Task stageComment(String weekId,String threadId,String commentId,String reply,String reason) {
@@ -165,7 +177,7 @@ public class GrowthHubCoordinator {
             var w=store.week(t.weekId());
             if(!w.channelId().equals(advisor.channel())) {
                 state="STALE";code="CHANNEL_CHANGED";
-            } else if(t.memberId().equals("nicola")&&List.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(t.kind())) {
+            } else if(supportsAction(t.memberId(),t.kind())&&List.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(t.kind())) {
                 var draft=edits.preview(t.sourceId());
                 if(!t.targetId().equals(draft.videoId())||!t.kind().equals("VIDEO_"+draft.action())
                         ||!Objects.equals(t.beforeText(),draft.previous())||draft.revision()!=t.sourceRevision()) {
@@ -180,7 +192,7 @@ public class GrowthHubCoordinator {
                         default -> "FAILED";
                     };
                 }
-            } else if(t.memberId().equals("pietro")&&t.kind().equals("COMMENT_REPLY")) {
+            } else if(supportsAction(t.memberId(),t.kind())&&t.kind().equals("COMMENT_REPLY")) {
                 var draft=community.preview(t.sourceId());
                 if(draft.revision()!=t.sourceRevision()||draft.items().size()!=1
                         ||!Objects.equals(draft.items().getFirst().original(),t.beforeText())
