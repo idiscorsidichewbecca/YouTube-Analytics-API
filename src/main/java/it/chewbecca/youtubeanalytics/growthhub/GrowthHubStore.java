@@ -195,8 +195,8 @@ public class GrowthHubStore {
         if(sessionAccount(token,false,false).memberId()!=null)throw new ResponseStatusException(FORBIDDEN,"Solo admin");
     }
     public synchronized LoginSession changeInitialPassword(String token,String password) {
-        if(!validPassword(password,14)||password.endsWith("123!"))
-            throw new ResponseStatusException(BAD_REQUEST,"Scegli una nuova password di almeno 14 caratteri, diversa dal formato iniziale");
+        if(!validPassword(password,14))
+            throw new ResponseStatusException(BAD_REQUEST,"Scegli una nuova password di almeno 14 caratteri e massimo 72 byte");
         return tx.execute(t->{
             var a=sessionAccount(token,true,true);
             if(!a.mustChange()||passwords.matches(password,a.passwordHash()))
@@ -228,8 +228,8 @@ public class GrowthHubStore {
     public synchronized LoginSession firstAccess(String username,String code,String password) {
         if(username==null||username.length()>64||code==null||!code.matches("[A-Za-z0-9_-]{43}"))
             throw invalidLogin();
-        if(!validPassword(password,14)||password.endsWith("123!"))
-            throw new ResponseStatusException(BAD_REQUEST,"Scegli una password di almeno 14 caratteri, non il formato iniziale");
+        if(!validPassword(password,14))
+            throw new ResponseStatusException(BAD_REQUEST,"Scegli una password di almeno 14 caratteri e massimo 72 byte");
         String key=username.strip().toLowerCase(Locale.ROOT);
         if(!key.matches("[a-z0-9._-]{1,64}"))throw invalidLogin();
         return tx.execute(t->{
