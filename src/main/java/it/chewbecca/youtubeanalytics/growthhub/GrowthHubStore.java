@@ -205,6 +205,52 @@ public class GrowthHubStore {
             return issueSession(a,false);
         });
     }
+    public record FirstAccessInvite(String username,String code,OffsetDateTime expiresAt) {}
+
+    /** Only the existing administrator or an authenticated Hub administrator may issue an invitation.
+        The initial Hub administrator can only be invited by the existing administrator. */
+    public FirstAccessInvite issueInvite(String username,boolean allowAdmin) {
+        if(username==null||!username.matches("[a-z0-9._-]{1,64}"))
+            throw new ResponseStatusException(BAD_REQUEST,"Username non valido");
+        if("admin".equals(username)&&!allowAdmin)
+            throw new ResponseStatusException(FORBIDDEN,"Configurazione amministrativa riservata");
+        String code=sessionToken();
+        OffsetDateTime expires=now().plusDays(7);
+        int n=db.update("""
+                update gh_login set invite_hash=?,invite_expires_at=?
+                where username=? and password_hash is null
+                """,digest(code),expires,username);
+        if(n!=1)throw new ResponseStatusException(CONFLICT,"Account già configurato o non disponibile");
+        return new FirstAccessInvite(username,code,expires);
+    }
+
+    /** The invitation is bound to the identity, has high entropy, expires, and is consumed atomically. */
+    public synchronized LoginSession firstAccess(String username,String code,String password) {
+        if(username==null||username.length()>64||code==null||!code.matches("[A-Za-z0-9_-]{43}"))
+            throw invalidLogin();
+        if(!validPassword(password,14)||password.endsWith("123!"))
+            throw new ResponseStatusException(BAD_REQUEST,"Scegli una password di almeno 14 caratteri, non il formato iniziale");
+        String key=username.strip().toLowerCase(Locale.ROOT);
+        if(!key.matches("[a-z0-9._-]{1,64}"))throw invalidLogin();
+        return tx.execute(t->{
+            var rows=db.query("""
+                    select l.*,coalesce(m.active,true) as active from gh_login l
+                    left join gh_member m on m.id=l.member_id
+                    where l.username=? and l.password_hash is null and l.invite_hash=?
+                    and l.invite_expires_at>? for update of l
+                    """,GrowthHubStore::account,key,digest(code),now());
+            if(rows.size()!=1)throw invalidLogin();
+            var a=rows.getFirst();
+            int n=db.update("""
+                    update gh_login set password_hash=?,must_change=false,invite_hash=null,invite_expires_at=null
+                    where username=? and password_hash is null
+                    """,passwords.encode(password),key);
+            if(n!=1)throw invalidLogin();
+            if(a.memberId()!=null)db.update("update gh_member set active=true,token_hash=null where id=?",a.memberId());
+            return issueSession(a,false);
+        });
+    }
+
     public void logoutSession(String token) {
         if(token!=null&&token.matches("[A-Za-z0-9_-]{43}"))
             db.update("update gh_login set session_hash=null,session_expires_at=null where session_hash=?",digest(token));
@@ -222,7 +268,7 @@ public class GrowthHubStore {
             var rows=db.query("select username,member_id,password_hash is not null as configured,must_change from gh_login where username=? for update",
                     (r,i)->new LoginProfile(r.getString("username"),r.getString("member_id"),r.getBoolean("configured"),r.getBoolean("must_change")),username);
             var account=one(rows,"Profilo non trovato");
-            db.update("update gh_login set password_hash=?,must_change=true,session_hash=null,session_expires_at=null,failed_attempts=0,locked_until=null where username=?",
+            db.update("update gh_login set password_hash=?,must_change=true,session_hash=null,session_expires_at=null,failed_attempts=0,locked_until=null,invite_hash=null,invite_expires_at=null where username=?",
                     passwords.encode(password),username);
             if(account.memberId()!=null)db.update("update gh_member set active=true,token_hash=null where id=?",account.memberId());
         });
@@ -232,7 +278,7 @@ public class GrowthHubStore {
         tx.executeWithoutResult(t->{
             var rows=db.query("select member_id from gh_login where username=? for update",(r,i)->r.getString(1),username);
             String memberId=one(rows,"Profilo non trovato");
-            db.update("update gh_login set password_hash=null,must_change=true,session_hash=null,session_expires_at=null,failed_attempts=0,locked_until=null where username=?",username);
+            db.update("update gh_login set password_hash=null,must_change=true,session_hash=null,session_expires_at=null,failed_attempts=0,locked_until=null,invite_hash=null,invite_expires_at=null where username=?",username);
             db.update("update gh_member set active=false,token_hash=null where id=?",memberId);
         });
     }
