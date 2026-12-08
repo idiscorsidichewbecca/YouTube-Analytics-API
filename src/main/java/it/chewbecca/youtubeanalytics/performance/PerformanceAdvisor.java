@@ -458,6 +458,9 @@ public class PerformanceAdvisor {
         return result;
     }
 
+    /** Read the title only after validating channel ownership. */
+    public String ownedTitle(String id) { return owned(id).title(); }
+
     VideoMetadata owned(String id) {
         if (id == null || !id.matches("[A-Za-z0-9_-]{11}")) throw new IllegalArgumentException("ID video non valido");
         var video = data.getVideo(id);
