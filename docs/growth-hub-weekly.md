@@ -33,6 +33,20 @@ Schedule body: {"day":7,"reportTime":"15:00","executionTime":"07:00","enabled":t
 
 Decision body: {"revision":1,"decision":"APPROVED"}. Allowed decisions APPROVED, REJECTED, or DONE (only already-approved manual tasks). The server binds approvals to the authenticated assignee and immutable task revision. Every change is audited. Automatic tasks accept decisions only before the persisted deadline.
 
+## Execution feedback for the team dashboard
+
+Every task returned by the REST API (including after a decision) carries a `feedback` object:
+
+- `approvalStatus`: PENDING, APPROVED, REJECTED (independent of execution outcome).
+- `executionStatus`: WAITING_APPROVAL, NOT_PLANNED, MANUAL_PENDING, SCHEDULED, RUNNING, COMPLETED, SUCCEEDED, SIMULATED, BLOCKED, FAILED, NEEDS_REVIEW, EXPIRED.
+- `label` and `message`: Italian user-facing text, derived from the durable status and result code; never a raw Google error body.
+- `attentionRequired`: highlight failed, blocked, uncertain or previously approved expired operations.
+- Existing task fields include `decidedAt`, `executionStartedAt`, `completedAt` and `resultCode`. Timestamps are returned separately, so a failed execution does not overwrite the approval.
+
+Example: an approved title change blocked by a subsequent manual edit has approvalStatus APPROVED, executionStatus BLOCKED, label "Modifica bloccata", a reason explaining that the content changed, and attentionRequired true. A dry-run remains SIMULATED, never SUCCEEDED. The completion of manual tasks is declared by the member, not verified as a YouTube write. Ambiguous writes require manual inspection; no automatic retry is introduced. Reports and feedback retain the existing 28-day retention window.
+
+Use GET /growth-hub/weeks/{weekId}/tasks after the scheduled execution to refresh results. No new binary uploads, notification service, schema, or paid storage is needed. The Angular dashboard still needs to render these fields.
+
 ## Reports and responsibilities
 
 Six independent reports, each max 64 KiB, up to 10 automatically collected manual tasks. Collectors run sequentially. Missing or partial provider data are labeled instead of substituted with zero. Filippo receives only thumbnail review candidates, no generated images or stored binary assets. Reports use conservative YouTube data cutoff; comments scan a bounded two pages and can be partial.
