@@ -258,13 +258,26 @@ public class GrowthHubStore {
     }
 
     // Only the isolated Hub database is affected. Uncertain writes are never automatically replayed.
+    public void recoverExecution() {
+        var time=now();
+        tx.executeWithoutResult(t->{
+            var interrupted=db.query("""
+                    update gh_task set status='UNKNOWN',result_code='INTERRUPTED',completed_at=?,revision=revision+1
+                    where status='EXECUTING' and execution_started_at<? returning *
+                    """,GrowthHubStore::task,time,time.minusHours(2));
+            interrupted.forEach(task->audit(task,task.memberId(),"UNKNOWN"));
+            var expired=db.query("""
+                    update gh_task set status='EXPIRED',result_code='WINDOW_EXPIRED',completed_at=?,revision=revision+1
+                    where kind<>'MANUAL' and ((status='PENDING' and week_id in(select id from gh_week where execute_at<=?))
+                    or (status='APPROVED' and week_id in(select id from gh_week where execute_at<=?))) returning *
+                    """,GrowthHubStore::task,time,time,time.minusHours(24));
+            expired.forEach(task->audit(task,task.memberId(),"EXPIRED"));
+        });
+    }
+
     public void maintenance() {
-        db.update("update gh_task set status='UNKNOWN',result_code='INTERRUPTED',completed_at=?,revision=revision+1 where status='EXECUTING' and execution_started_at<?",now(),now().minusHours(2));
+        recoverExecution();
         db.update("update gh_week set status='FAILED',finished_at=? where status='GENERATING' and created_at<?",now(),now().minusHours(2));
-        db.update("""
-                update gh_task set status='EXPIRED',result_code='WINDOW_EXPIRED',completed_at=?,revision=revision+1 where kind<>'MANUAL' and status in ('PENDING','APPROVED')
-                and week_id in(select id from gh_week where execute_at<?)
-                """,now(),now().minusHours(24));
         db.update("delete from gh_week where expires_at<=?",now());
     }
 }
