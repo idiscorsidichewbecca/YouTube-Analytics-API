@@ -79,14 +79,7 @@ public class ThumbnailService {
         var video = requireLongVideo(videoId);
         if (!"public".equals(video.privacyStatus())) throw new IllegalArgumentException("Video pubblico richiesto");
         if (video.thumbnailUrl() == null) throw new IllegalStateException("Miniatura non disponibile");
-        var uri = java.net.URI.create(video.thumbnailUrl());
-        String host = uri.getHost();
-        String path = uri.getPath();
-        if (!"https".equals(uri.getScheme()) || !java.util.Set.of("i.ytimg.com","img.youtube.com").contains(host == null ? "" : host)
-                || uri.getPort() != -1 || uri.getUserInfo() != null || path == null
-                || !path.matches("/vi/" + videoId + "/[A-Za-z0-9_-]+[.]jpg")) {
-            throw new IllegalStateException("URL miniatura YouTube non supportato");
-        }
+        var uri = checkedThumbnailUri(videoId, video.thumbnailUrl());
         var connection = (java.net.HttpURLConnection) uri.toURL().openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(5000);
@@ -103,6 +96,20 @@ public class ThumbnailService {
                 return bytes;
             }
         } finally { connection.disconnect(); }
+    }
+
+    static java.net.URI checkedThumbnailUri(String videoId,String url) {
+        if (videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}") || url == null)
+            throw new IllegalArgumentException("Video o URL non valido");
+        var uri = java.net.URI.create(url);
+        String host = uri.getHost();
+        String path = uri.getPath();
+        if (!"https".equals(uri.getScheme()) || !java.util.Set.of("i.ytimg.com","img.youtube.com").contains(host == null ? "" : host)
+                || uri.getPort() != -1 || uri.getUserInfo() != null || path == null
+                || !path.matches("/vi/" + videoId + "/[A-Za-z0-9_-]+[.]jpg")) {
+            throw new IllegalStateException("URL miniatura YouTube non supportato");
+        }
+        return uri;
     }
 
     public DraftPreview stage(String videoId, List<byte[]> photos) {
