@@ -74,6 +74,14 @@ public class VideoOptimizationService {
     }
 
     public Preview prepare(String videoId, String action, String reason, List<String> options, List<byte[]> images) {
+        return prepare(videoId, action, reason, options, images, null);
+    }
+
+    Preview prepareDescription(String videoId, String reason, String expectedPrevious, String proposed) {
+        return prepare(videoId, "DESCRIPTION", reason, List.of(proposed), List.of(), Objects.requireNonNull(expectedPrevious));
+    }
+
+    private Preview prepare(String videoId, String action, String reason, List<String> options, List<byte[]> images, String expectedPrevious) {
         if (!List.of("TITLE", "DESCRIPTION", "THUMBNAIL").contains(action) || reason == null || reason.isBlank()
                 || reason.length() > 2000) throw new IllegalArgumentException("Indica un intervento e una motivazione valida");
         var video = advisor.owned(videoId);
@@ -97,6 +105,9 @@ public class VideoOptimizationService {
         String channel = advisor.channel();
         var current = changes.read(channel, videoId);
         String previous = current.value(action);
+        if (expectedPrevious != null && !expectedPrevious.equals(previous)) {
+            throw new IllegalStateException("Descrizione modificata durante la preparazione: rileggi e riprova");
+        }
         if (options.contains(previous)) throw new IllegalArgumentException("Le alternative devono cambiare il valore attuale");
         var draft = repository.create(new Draft(UUID.randomUUID().toString(), channel, videoId, action,
                 "READY", 1, reason, previous, null, clock.instant(), null, null, encode(options)), images);
