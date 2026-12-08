@@ -73,6 +73,12 @@ public class VideoOptimizationService {
                 "thumbnail", "Usa le opzioni di modifica della miniatura Shorts messe a disposizione da YouTube.");
     }
 
+    /** Hub proposals must allow fourteen complete days after any applied change to this video. */
+    public boolean hubCooldown(String videoId) {
+        return repository.applied(advisor.channel(),clock.instant().minus(Duration.ofDays(14))).stream()
+                .anyMatch(v->v.videoId().equals(videoId));
+    }
+
     public Preview prepare(String videoId, String action, String reason, List<String> options, List<byte[]> images) {
         return prepare(videoId, action, reason, options, images, null);
     }
@@ -154,7 +160,7 @@ public class VideoOptimizationService {
         if (!draft.state().equals("READY")) return result(draft, draft.state(), simulation);
         var current = changes.read(owner, draft.videoId());
         if (!Objects.equals(current.value(draft.action()), draft.previous())) return result(draft, "STALE", simulation);
-        if (repository.applied(owner, clock.instant().minus(Duration.ofDays(7))).stream()
+        if (approvedValue != null ? hubCooldown(draft.videoId()) : repository.applied(owner, clock.instant().minus(Duration.ofDays(7))).stream()
                 .anyMatch(v -> v.videoId().equals(draft.videoId()) && v.action().equals(draft.action()))) {
             return result(draft, "COOLDOWN", simulation);
         }

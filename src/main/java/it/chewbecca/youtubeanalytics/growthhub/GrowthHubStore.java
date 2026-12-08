@@ -343,7 +343,7 @@ public class GrowthHubStore {
     }
 
     public List<Report> reports(String memberId) {
-        return db.query("select r.* from gh_report r join gh_week w on w.id=r.week_id where r.member_id=? and w.expires_at>? order by w.week_start desc limit 4",
+        return db.query("select r.* from gh_report r join gh_week w on w.id=r.week_id where r.member_id=? and w.expires_at>? order by w.week_start desc limit 8",
                 this::report,memberId,now());
     }
     public List<Task> tasks(String memberId,String weekId) {
@@ -386,15 +386,16 @@ public class GrowthHubStore {
                 select count(*) from gh_task t join gh_week w on w.id=t.week_id
                 where t.dedupe_key=? and w.expires_at>? and (
                     t.status='UNKNOWN' or (t.status='PENDING' and t.expires_at>?) or t.status='EXECUTING'
+                    or (t.kind in ('VIDEO_TITLE','VIDEO_DESCRIPTION') and t.status='APPLIED' and t.completed_at>?)
                     or (t.status='APPROVED' and ((t.kind='MANUAL' and t.expires_at>?)
                         or (t.kind<>'MANUAL' and t.execution_due_at>?))))
-                """,Integer.class,key,now(),now(),now(),now().minusHours(24));
+                """,Integer.class,key,now(),now(),now().minusDays(14),now(),now().minusHours(24));
         return active==null||active==0;
     }
 
     public void assertCanStage(Week week,String member,String key) {
         if(!canPropose(week,member,key))
-            throw new ResponseStatusException(CONFLICT,"Limite di 10 proposte o intervento già presente/scartato di recente");
+            throw new ResponseStatusException(CONFLICT,"Limite di 10 proposte, intervento già presente/scartato o periodo di osservazione di 14 giorni non concluso");
     }
 
     private boolean unchangedExpired(String member,TaskInput input) {
@@ -517,7 +518,10 @@ public class GrowthHubStore {
         tx.executeWithoutResult(s->{
             int n=db.update("update gh_task set status=?,result_code=?,completed_at=?,revision=revision+1 where id=? and status='EXECUTING' and revision=?",
                     state,code,now(),t.id(),t.revision());
-            if(n==1)audit(findTask(t.id()),t.memberId(),state);
+            if(n==1){
+                audit(findTask(t.id()),t.memberId(),state);
+                if("APPLIED".equals(state))db.update("update gh_week set expires_at=greatest(expires_at,?) where id=?",now().plusDays(28),t.weekId());
+            }
         });
     }
 
