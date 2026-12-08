@@ -27,7 +27,7 @@ public class ChewbeccaGrowthMcpTools {
             @Value("${app.mcp.public-url}") String url) {
         var tool = new ChewbeccaStudioMcpSupport(json, url);
         var format = strings("ALL", "VIDEO", "SHORT");
-        var video = Map.of("video_id", text());
+        Map<String, Object> video = Map.of("video_id", text());
         var affiliate = object(Map.of("name", text(), "url", text()), List.of("name", "url"));
         var chapter = object(Map.of("seconds", integer(), "title", text()), List.of("seconds", "title"));
         return List.of(
