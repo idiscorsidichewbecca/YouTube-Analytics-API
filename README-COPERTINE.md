@@ -6,7 +6,7 @@ Patch per `YouTube-Analytics-API`, a partire dal commit `19af0a6` (rilascio batc
 
 Estrai `MODIFICHE.patch` e dalla root del progetto esegui `git apply --check MODIFICHE.patch` e `git apply MODIFICHE.patch`. In alternativa copia soltanto `src/` dallo ZIP. Il deploy esegue la migrazione Flyway V7 per le bozze. Aggiorna l'elenco strumenti di Chewbecca Studio dopo il deploy.
 
-Il preset testuale è in `src/main/resources/copertine/stile-chewbecca.txt`. Le dieci immagini originali sono in `riferimenti-stile/` per poterle riallegare in altre chat. Quella cartella è fuori dalla patch Git. Scegli riferimenti coerenti con il format del video, per esempio un tour di nave, un confronto o un episodio di lore.
+Il preset testuale è in `src/main/resources/copertine/stile-chewbecca.txt`. Le dieci immagini originali sono anche in `src/main/resources/copertine/riferimenti-stile/` e vengono incluse nel JAR Spring Boot. La cartella originaria `riferimenti-stile/` resta disponibile per compatibilità con i flussi manuali. Per le automazioni Growth Hub usa `chewbecca_hub_thumbnail_references`: senza parametri legge preset ed elenco; con `file` restituisce un JPEG originale come contenuto immagine MCP. Leggi un riferimento per volta, senza scaricare il repository né richiedere allegati manuali. La disponibilità del contenuto nel generatore immagini va verificata end-to-end. Scegli riferimenti coerenti con il format del video, per esempio un tour di nave, un confronto o un episodio di lore.
 
 ## Flusso in ChatGPT
 
