@@ -181,7 +181,7 @@ public class GrowthHubCoordinator {
         var draft=edits.prepareHubThumbnail(videoId,reason,images);
         try{
             String hashes=new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(draft.options());
-            String title=advisor.owned(videoId).title();
+            String title=advisor.ownedTitle(videoId);
             if(title.length()>180)title=title.substring(0,180);
             return store.stageThumbnail(w,new TaskInput("VIDEO_THUMBNAIL",videoId,"video:"+videoId,
                 "Copertina: "+title,reason,draft.previous(),hashes,draft.id(),draft.revision(),null),images);
