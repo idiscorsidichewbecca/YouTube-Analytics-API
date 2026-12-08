@@ -32,6 +32,30 @@ class GrowthHubCoordinatorTest {
         assertThat(GrowthHubChannelScore.rating(-100)).isEqualTo(1);
         assertThat(GrowthHubChannelScore.category("views","Visualizzazioni",null,100d)).doesNotContainKey("score");
     }
+    @Test void doubledAudienceAndDoubledViewsKeepTheSameNormalizedPerformance(){
+        var before=new GrowthHubChannelScore.Audience(1000,1000,1000);
+        var after=new GrowthHubChannelScore.Audience(2000,2000,2000);
+        var category=GrowthHubChannelScore.normalized("views","Visualizzazioni","per 1000",100000d,200000d,before,after,false);
+        assertThat(category).containsEntry("before",100000d).containsEntry("after",100000d)
+                .containsEntry("change",0d).containsEntry("score",5d);
+    }
+    @Test void equalSubscriberGainsDoNotMeanEqualGrowth(){
+        var before=new GrowthHubChannelScore.Audience(1000,1200,1100);
+        var after=new GrowthHubChannelScore.Audience(2000,2200,2100);
+        assertThat(GrowthHubChannelScore.normalized("subscribers","Crescita","percentuale",200d,200d,before,after,true))
+                .containsEntry("before",20d).containsEntry("after",10d).containsEntry("change",-50d);
+    }
+    @Test void dailyAudienceReconstructionUsesAverageExposure(){
+        var result=GrowthHubChannelScore.audience(130L,java.util.List.of(10L,20L));
+        assertThat(result.start()).isEqualTo(100L);
+        assertThat(result.end()).isEqualTo(130L);
+        assertThat(result.average()).isEqualTo(112.5d);
+        assertThatThrownBy(()->GrowthHubChannelScore.audience(10L,java.util.List.of(20L))).isInstanceOf(IllegalArgumentException.class);
+    }
+    @Test void missingAudienceNeverFallsBackToAbsoluteGrowth(){
+        assertThat(GrowthHubChannelScore.normalized("views","Visualizzazioni","per 1000",100d,1000d,null,null,false))
+                .doesNotContainKeys("score","change").containsEntry("totalAfter",1000d);
+    }
     @Test void playlistPreviewIncludesExactApprovedVisibilityAndDescription(){
         var p=new it.chewbecca.youtubeanalytics.performance.GrowthChannelChanges.Preview("draft","PLAYLIST_CREATE",
             java.util.Map.of("title","Ahsoka","description","Video su Ahsoka","privacy","private"),"unused","unused");
