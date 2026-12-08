@@ -2,6 +2,8 @@ package it.chewbecca.youtubeanalytics.growthhub;
 
 import it.chewbecca.youtubeanalytics.community.CommunityManager;
 import it.chewbecca.youtubeanalytics.meta.service.InstagramAnalyticsService;
+import it.chewbecca.youtubeanalytics.instagram.InstagramQuizService;
+import org.springframework.beans.factory.ObjectProvider;
 import it.chewbecca.youtubeanalytics.performance.ChannelGrowthService;
 import it.chewbecca.youtubeanalytics.performance.PerformanceAdvisor;
 import it.chewbecca.youtubeanalytics.performance.VideoOptimizationService;
@@ -26,14 +28,15 @@ public class GrowthHubReportBuilder {
     private final VideoOptimizationService edits;
     private final CommunityManager comments;
     private final InstagramAnalyticsService instagram;
+    private final ObjectProvider<InstagramQuizService> stories;
     private final YouTubePublicationCalendar calendar;
     private final GrowthHubMemoryGuard memory;
 
     public GrowthHubReportBuilder(GrowthHubStore store,PerformanceAdvisor advisor,ChannelGrowthService growth,
                                   VideoOptimizationService edits,CommunityManager comments,InstagramAnalyticsService instagram,
-                                  YouTubePublicationCalendar calendar,GrowthHubMemoryGuard memory) {
+                                  YouTubePublicationCalendar calendar,GrowthHubMemoryGuard memory,ObjectProvider<InstagramQuizService> stories) {
         this.store=store;this.advisor=advisor;this.growth=growth;this.edits=edits;
-        this.comments=comments;this.instagram=instagram;this.calendar=calendar;this.memory=memory;
+        this.comments=comments;this.instagram=instagram;this.calendar=calendar;this.memory=memory;this.stories=stories;
     }
 
     /** One sequential run, six independent reports, one bounded payload per person. */
@@ -59,11 +62,12 @@ public class GrowthHubReportBuilder {
                     }
                     case "matteo-galli" -> {
                         title="Performance e crescita";
-                        summary="Controlla l'andamento del canale, le opportunità di approfondimento e i contenuti evergreen.";
+                        summary="Andamento del canale, contenuti evergreen e commenti YouTube candidati a risposta.";
                         capture(evidence,"channel",()->advisor.channelMetrics(from,day,List.of("CORE","ENGAGEMENT","RATIOS","TRAFFIC")));
                         capture(evidence,"evergreen",()->growth.evergreen("VIDEO",day,10));
                         capture(evidence,"subscriberLeaders",()->growth.rank("SUBSCRIBERS","VIDEO",from,day,10));
                         capture(evidence,"videoAudit",()->audit(shared,day));
+                        capture(evidence,"pendingComments",()->pendingComments(week.scheduledAt().atZoneSameInstant(ZoneId.of("Europe/Rome")).toLocalDate().minusDays(1)));
                     }
                     case "matteo-segalla" -> {
                         title="Ricavi e ottimizzazioni";
@@ -86,10 +90,9 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"shorts",()->growth.rank("SUBSCRIBERS","SHORT",from,day,8));
                     }
                     case "pietro" -> {
-                        title="Instagram e community";
-                        summary="Controlla i contenuti Instagram e i commenti YouTube che attendono una risposta.";
-                        capture(evidence,"instagram",()->instagram.summary(from,day));
-                        capture(evidence,"pendingComments",()->pendingComments(week.scheduledAt().atZoneSameInstant(ZoneId.of("Europe/Rome")).toLocalDate().minusDays(1)));
+                        title="Quando pubblicare le storie";
+                        summary="Orari consigliati per i prossimi sette giorni, con copertura storica, affidabilità e verifica del calendario YouTube. Non sono dati di presenza online in tempo reale.";
+                        capture(evidence,"storyTiming",()->stories.getObject().storyTiming());
                     }
                     case "nicola" -> {
                         title="SEO, retention e contenuti";

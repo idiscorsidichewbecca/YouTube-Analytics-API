@@ -14,3 +14,5 @@
 .login-box .text-button{display:block;min-height:44px;width:100%;text-align:center}
 .login-box .text-button:first-of-type{margin-top:10px}
 @media(min-width:660px){.login-page{gap:30px}.login-brand img{width:88px;height:116px}}
+
+.story-days{display:grid;gap:12px}.story-day{margin-top:0}.story-day h3{text-transform:capitalize}.story-slot{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-top:1px solid var(--line);margin-top:12px}.story-hour{display:block;color:var(--gold2);font-size:29px;font-variant-numeric:tabular-nums;letter-spacing:-1px}.story-slot small{display:block;font-size:11px;line-height:1.45}.story-evidence{display:flex;flex-direction:column;align-items:flex-end;text-align:right;gap:5px;max-width:62%}@media(min-width:660px){.story-days{grid-template-columns:repeat(2,minmax(0,1fr))}}

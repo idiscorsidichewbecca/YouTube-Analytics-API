@@ -384,11 +384,11 @@ public class GrowthHubStore {
         if(duplicates!=null&&duplicates>0)return false;
         Integer active=db.queryForObject("""
                 select count(*) from gh_task t join gh_week w on w.id=t.week_id
-                where t.member_id=? and t.dedupe_key=? and w.expires_at>? and (
+                where t.dedupe_key=? and w.expires_at>? and (
                     t.status='UNKNOWN' or (t.status='PENDING' and t.expires_at>?) or t.status='EXECUTING'
                     or (t.status='APPROVED' and ((t.kind='MANUAL' and t.expires_at>?)
                         or (t.kind<>'MANUAL' and t.execution_due_at>?))))
-                """,Integer.class,member,key,now(),now(),now(),now().minusHours(24));
+                """,Integer.class,key,now(),now(),now(),now().minusHours(24));
         return active==null||active==0;
     }
 
@@ -423,7 +423,7 @@ public class GrowthHubStore {
     }
 
     public Task stage(Week week,String member,TaskInput input) {
-        if(!Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION","COMMENT_REPLY").contains(input.kind())||input.beforeText()==null||input.afterText()==null||input.afterText().isBlank()||input.beforeText().equals(input.afterText()))
+        if(!GrowthHubCoordinator.supportsAction(member,input.kind())||input.beforeText()==null||input.afterText()==null||input.afterText().isBlank()||input.beforeText().equals(input.afterText()))
             throw new ResponseStatusException(BAD_REQUEST,"Serve una modifica automatica concreta con prima e dopo differenti");
         return tx.execute(s->{
             var locked=one(db.query("select * from gh_week where id=? for update",GrowthHubStore::week,week.id()),"Settimana non trovata");
@@ -454,7 +454,7 @@ public class GrowthHubStore {
             if(!List.of("READY","PARTIAL").contains(week.status()))
                 throw new ResponseStatusException(CONFLICT,"Report non disponibile");
             boolean manual="MANUAL".equals(task.kind());
-            if(manual)throw new ResponseStatusException(CONFLICT,"Le attività manuali non sono più approvabili nel Growth Hub");
+            if(manual||!GrowthHubCoordinator.supportsAction(member.id(),task.kind()))throw new ResponseStatusException(CONFLICT,"Modifica non supportata per questo profilo");
             var time=now();
             if(("PENDING".equals(task.status())||manual)&&!time.isBefore(task.expiresAt()))
                 throw new ResponseStatusException(CONFLICT,"Proposta scaduta: attendi una nuova valutazione");
