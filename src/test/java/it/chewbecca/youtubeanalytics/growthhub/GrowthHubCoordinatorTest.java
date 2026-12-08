@@ -17,6 +17,11 @@ class GrowthHubCoordinatorTest {
         assertThat(GrowthHubCoordinator.supportsAction("filippo","COMMENT_REPLY")).isFalse();
         assertThat(GrowthHubCoordinator.supportsAction("nicola","MANUAL")).isFalse();
     }
+    @Test void thumbnailApprovalBelongsOnlyToFilippo() {
+        assertThat(GrowthHubCoordinator.supportsAction("filippo","VIDEO_THUMBNAIL")).isTrue();
+        for(String member:java.util.List.of("simone","matteo-galli","matteo-segalla","nicola","pietro"))
+            assertThat(GrowthHubCoordinator.supportsAction(member,"VIDEO_THUMBNAIL")).isFalse();
+    }
     @Test void newActionsAreOwnedByGalliAndNeverByAdvisoryProfiles() {
         for(String kind:java.util.List.of("PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD")){
             assertThat(GrowthHubCoordinator.supportsAction("matteo-galli",kind)).isTrue();
