@@ -50,7 +50,7 @@ async function api<T>(url:string,session:Session,method='GET',body?:unknown):Pro
  if(body!==undefined)headers['Content-Type']='application/json';
  const response=await fetch(url,{method,headers,cache:'no-store',credentials:'omit',body:body===undefined?undefined:JSON.stringify(body)});
  if(!response.ok){
-  if(response.status===401||response.status===403)throw Error('Accesso non valido o autorizzazione mancante.');
+  if(response.status===401||response.status===403)throw Error(url.endsWith('/session/first-access')?'Invito non valido, scaduto o già utilizzato. Chiedi un nuovo invito all’amministratore.':'Accesso non valido o autorizzazione mancante.');
   if(response.status===400)throw Error('Controlla i dati inseriti. La password iniziale deve avere almeno 12 caratteri, quella nuova almeno 14.');
   if(response.status===409)throw Error('La proposta è cambiata, scaduta o ha raggiunto il limite. Aggiorna la schermata.');
   if(response.status===404)throw Error('Elemento non disponibile. Potrebbe essere stato rimosso.');
@@ -58,6 +58,24 @@ async function api<T>(url:string,session:Session,method='GET',body?:unknown):Pro
  }
  if(!response.headers.get('content-type')?.includes('application/json'))throw Error('Accesso non valido. Verifica le credenziali.');
  return response.json();
+}
+function validateChosenPassword(password:string,confirmation:string){
+ if(password.length<14)throw Error('La password deve contenere almeno 14 caratteri.');
+ if(new TextEncoder().encode(password).length>72)throw Error('La password è troppo lunga: usa al massimo 72 byte.');
+ if(password!==confirmation)throw Error('Le due password non coincidono.');
+}
+function extractInvite(input:string,username:string){
+ const value=input.trim();
+ if(/^[A-Za-z0-9_-]{43}$/.test(value))return value;
+ try{
+  const url=new URL(value);
+  if(url.origin!==location.origin||!['/hub','/hub/','/hub/index.html'].includes(url.pathname))throw Error();
+  const params=new URLSearchParams(url.hash.slice(1));
+  const code=params.get('invite'),owner=params.get('user');
+  if(owner?.toLowerCase()!==username)throw Error('Il link di invito non corrisponde al nome utente.');
+  if(code&&/^[A-Za-z0-9_-]{43}$/.test(code))return code;
+ }catch(e){if(e instanceof Error&&e.message==='Il link di invito non corrisponde al nome utente.')throw e}
+ throw Error('Incolla il link personale completo oppure il codice di invito.');
 }
 function Brand(){return <div className="brand"><div className="brand-mark"><img src="/hub/brand-logo.svg" alt="" width="24" height="32"/></div><div><strong>CHEWBECCA</strong><small>STUDIO / GROWTH HUB</small></div></div>}
 function LoginBrand(){return <div className="login-brand"><img src="/hub/brand-logo.svg" alt="Logo I Discorsi di Chewbecca" width="88" height="116"/><strong>CHEWBECCA STUDIO</strong><span>GROWTH HUB</span><div className="ai-signature"><Icon name="spark" size={15}/> Potenziato dall’AI</div></div>}
@@ -106,8 +124,9 @@ function App(){
     await load({mode:'admin',legacy:true,header:'Basic '+btoa(String.fromCharCode(...new TextEncoder().encode(user+':'+password)))});
     setTab('settings');
    }else if(firstMode){
-    if(password!==passwordAgain||password.length<14||password.endsWith('123!'))throw Error('Scegli una password di almeno 14 caratteri e confermala.');
-    const r=await api<LoginResult>('/growth-hub/session/first-access',{mode:'member',header:''},'POST',{username:user.trim().toLowerCase(),code:inviteCode.trim(),password});
+    validateChosenPassword(password,passwordAgain);
+    const username=user.trim().toLowerCase(),code=extractInvite(inviteCode,username);
+    const r=await api<LoginResult>('/growth-hub/session/first-access',{mode:'member',header:''},'POST',{username,code,password});
     setFirstMode(false);setInviteCode('');setPassword('');setPasswordAgain('');setTab('tasks');await load({mode:r.role,header:r.token});
    }else{
     setTab('tasks');
@@ -120,7 +139,7 @@ function App(){
   finally{setBusy(false)}
  }
  async function changeInitial(e:React.FormEvent){e.preventDefault();if(!initial)return;
-  if(password!==passwordAgain||password.length<14||password.endsWith('123!')){setError('Usa almeno 14 caratteri, non il formato iniziale, e conferma la stessa password.');return}
+  try{validateChosenPassword(password,passwordAgain)}catch(e){setError(e instanceof Error?e.message:'Controlla la password.');return}
   setBusy(true);setError('');
   try{
    const r=await api<LoginResult>('/growth-hub/session/password',{mode:initial.role,header:initial.token},'POST',{password});
@@ -166,7 +185,7 @@ function App(){
  }
  const isAdmin=session?.mode==='admin';
  if(initial)return <main className="login-page"><LoginBrand/><section className="login-box"><h2>Cambia password</h2><form onSubmit={changeInitial}><label>Nuova password<input type="password" autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)} minLength={14} required/></label><label>Conferma password<input type="password" autoComplete="new-password" value={passwordAgain} onChange={e=>setPasswordAgain(e.target.value)} minLength={14} required/></label>{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy?'Salvataggio…':'Salva ed entra'}</button><button type="button" className="secondary full" onClick={logout}>Torna al login</button></form></section></main>;
- if(!session||!data)return <main className="login-page"><LoginBrand/><section className="login-box"><h2>{legacy?'Configurazione iniziale':firstMode?'Crea la tua password':'Accedi'}</h2>{(legacy||firstMode)&&<p className="muted">{legacy?'Usa le credenziali dell’amministratore esistente di Chewbecca Studio per configurare gli accessi.':firstMode?'Usa il tuo invito personale e scegli la password.':''}</p>}<form onSubmit={login} style={{marginTop:20}}><label>Nome utente<input autoComplete="username" autoCapitalize="none" spellCheck={false} value={user} onChange={e=>setUser(e.target.value)} required/></label>{firstMode&&!legacy&&<label>Codice di invito<input autoComplete="off" autoCapitalize="none" spellCheck={false} value={inviteCode} onChange={e=>setInviteCode(e.target.value)} required/></label>}<label>{firstMode&&!legacy?'Scegli password':'Password'}<input type="password" autoComplete={firstMode&&!legacy?'new-password':'current-password'} value={password} onChange={e=>setPassword(e.target.value)} required minLength={firstMode&&!legacy?14:undefined}/></label>{firstMode&&!legacy&&<label>Conferma password<input type="password" autoComplete="new-password" value={passwordAgain} onChange={e=>setPasswordAgain(e.target.value)} required minLength={14}/></label>}{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy?'Accesso in corso…':legacy?'Configura gli accessi':firstMode?'Crea password ed entra':'Entra nel Growth Hub'} <Icon name="arrow"/></button></form>{!legacy&&<button className="text-button" onClick={()=>{setFirstMode(!firstMode);setError('');setPassword('');setPasswordAgain('');setInviteCode('')}}>{firstMode?'Hai già una password? Accedi':'Primo accesso? Crea password'}</button>}<button className="text-button" onClick={()=>{setLegacy(!legacy);setFirstMode(false);setError('');setUser('');setPassword('');setInviteCode('')}}>{legacy?'Torna al login':'Configurazione iniziale amministratore'}</button><p className="footnote"><Icon name="lock" size={14}/> Accesso riservato ai membri del team.</p></section></main>;
+ if(!session||!data)return <main className="login-page"><LoginBrand/><section className="login-box"><h2>{legacy?'Configurazione iniziale':firstMode?'Crea la tua password':'Accedi'}</h2>{(legacy||firstMode)&&<p className="muted">{legacy?'Usa le credenziali dell’amministratore esistente di Chewbecca Studio per configurare gli accessi.':firstMode?'Usa il tuo invito personale e scegli la password.':''}</p>}<form onSubmit={login} style={{marginTop:20}}><label>Nome utente<input autoComplete="username" autoCapitalize="none" spellCheck={false} value={user} onChange={e=>setUser(e.target.value)} required/></label>{firstMode&&!legacy&&<label>Link o codice di invito<input placeholder="Incolla il tuo invito" autoComplete="off" autoCapitalize="none" spellCheck={false} value={inviteCode} onChange={e=>setInviteCode(e.target.value)} required/></label>}<label>{firstMode&&!legacy?'Scegli password':'Password'}<input type="password" autoComplete={firstMode&&!legacy?'new-password':'current-password'} value={password} onChange={e=>setPassword(e.target.value)} required minLength={firstMode&&!legacy?14:undefined}/></label>{firstMode&&!legacy&&<label>Conferma password<input type="password" autoComplete="new-password" value={passwordAgain} onChange={e=>setPasswordAgain(e.target.value)} required minLength={14}/></label>}{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy?'Accesso in corso…':legacy?'Configura gli accessi':firstMode?'Crea password ed entra':'Entra nel Growth Hub'} <Icon name="arrow"/></button></form>{!legacy&&<button className="text-button" onClick={()=>{setFirstMode(!firstMode);setError('');setPassword('');setPasswordAgain('');setInviteCode('')}}>{firstMode?'Hai già una password? Accedi':'Primo accesso? Crea password'}</button>}<button className="text-button" onClick={()=>{setLegacy(!legacy);setFirstMode(false);setError('');setUser('');setPassword('');setInviteCode('')}}>{legacy?'Torna al login':'Configurazione iniziale amministratore'}</button><p className="footnote"><Icon name="lock" size={14}/> Accesso riservato ai membri del team.</p></section></main>;
  const tasks=data.tasks;
  const pendingTasks=tasks.filter(pending),ongoingTasks=tasks.filter(ongoing),finished=tasks.filter(t=>!pending(t)&&!ongoing(t));
  const visible=filter==='pending'?pendingTasks:filter==='ongoing'?ongoingTasks:[...pendingTasks,...ongoingTasks];
