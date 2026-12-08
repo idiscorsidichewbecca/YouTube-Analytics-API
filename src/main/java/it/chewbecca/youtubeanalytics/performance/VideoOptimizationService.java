@@ -80,14 +80,22 @@ public class VideoOptimizationService {
     }
 
     public Preview prepare(String videoId, String action, String reason, List<String> options, List<byte[]> images) {
-        return prepare(videoId, action, reason, options, images, null);
+        return prepare(videoId, action, reason, options, images, null, false);
     }
 
     Preview prepareDescription(String videoId, String reason, String expectedPrevious, String proposed) {
-        return prepare(videoId, "DESCRIPTION", reason, List.of(proposed), List.of(), Objects.requireNonNull(expectedPrevious));
+        return prepare(videoId, "DESCRIPTION", reason, List.of(proposed), List.of(), Objects.requireNonNull(expectedPrevious), false);
     }
 
-    private Preview prepare(String videoId, String action, String reason, List<String> options, List<byte[]> images, String expectedPrevious) {
+    /** Hub stores compressed images in its own transactional PostgreSQL table; H2 retains only hashes. */
+    public Preview prepareHubThumbnail(String videoId,String reason,List<byte[]> images) {
+        if(!"public".equals(thumbnailContext.context(videoId,false).video().visibility()))
+            throw new IllegalArgumentException("Video pubblico richiesto");
+        if(images.size()!=3||images.stream().anyMatch(i->i==null||i.length==0||i.length>400000))
+            throw new IllegalArgumentException("Tre JPEG entro 400 KB ciascuno");
+        return prepare(videoId,"THUMBNAIL",reason,List.of(),images,null,true);
+    }
+    private Preview prepare(String videoId, String action, String reason, List<String> options, List<byte[]> images, String expectedPrevious, boolean hubImages) {
         if (!List.of("TITLE", "DESCRIPTION", "THUMBNAIL").contains(action) || reason == null || reason.isBlank()
                 || reason.length() > 2000) throw new IllegalArgumentException("Indica un intervento e una motivazione valida");
         var video = advisor.owned(videoId);
@@ -116,22 +124,28 @@ public class VideoOptimizationService {
         }
         if (options.contains(previous)) throw new IllegalArgumentException("Le alternative devono cambiare il valore attuale");
         var draft = repository.create(new Draft(UUID.randomUUID().toString(), channel, videoId, action,
-                "READY", 1, reason, previous, null, clock.instant(), null, null, encode(options)), images);
+                "READY", 1, reason, previous, null, clock.instant(), null, null, encode(options)), hubImages?List.of():images);
         return preview(draft);
     }
 
     public Preview preview(String id) { return preview(repository.draft(advisor.channel(), id)); }
 
     public ApplyResult apply(String id, int revision, String choice, String confirmation, boolean simulate) {
-        return applySelection(id, revision, choice, confirmation, simulate, null);
+        return applySelection(id, revision, choice, confirmation, simulate, null,null);
     }
 
     /** Internal scheduler only: caller must verify a persisted, authenticated dashboard approval. Never an MCP tool. */
     public ApplyResult applyDashboardApproved(String id, int revision, String choice, String exactValue, boolean simulate) {
-        return applySelection(id, revision, choice, null, simulate, Objects.requireNonNull(exactValue));
+        return applySelection(id, revision, choice, null, simulate, Objects.requireNonNull(exactValue),null);
     }
 
-    private ApplyResult applySelection(String id, int revision, String choice, String confirmation, boolean simulate, String approvedValue) {
+    /** Internal approved Hub execution only. The exact selected bytes must match the persisted hash. */
+    public ApplyResult applyDashboardThumbnail(String id,int revision,String choice,String exactValue,byte[] image,boolean simulate) {
+        if(image==null||image.length==0||image.length>400000||!("SHA-256 "+hash(image)).equals(exactValue))
+            throw new IllegalArgumentException("Immagine diversa dall’approvazione");
+        return applySelection(id,revision,choice,null,simulate,exactValue,image);
+    }
+    private ApplyResult applySelection(String id, int revision, String choice, String confirmation, boolean simulate, String approvedValue,byte[] hubImage) {
         String owner = advisor.channel();
         var draft = repository.draft(owner, id);
         var options = preview(draft).options();
@@ -141,7 +155,7 @@ public class VideoOptimizationService {
             throw new IllegalArgumentException("Conferma la lettera e la revisione mostrate per questo intervento");
         }
         String selected = options.get(index);
-        if (approvedValue != null && (!List.of("TITLE", "DESCRIPTION").contains(draft.action()) || !approvedValue.equals(selected))) {
+        if (approvedValue != null && (!(hubImage==null?List.of("TITLE","DESCRIPTION").contains(draft.action()):"THUMBNAIL".equals(draft.action())) || !approvedValue.equals(selected))) {
             throw new IllegalStateException("Dashboard approval does not match the exact textual proposal");
         }
         boolean simulation = simulate || dryRun;
@@ -181,7 +195,7 @@ public class VideoOptimizationService {
                 return result(draft, "STALE", false);
             }
             if (draft.action().equals("THUMBNAIL")) {
-                var image = repository.image(id, choice);
+                var image = hubImage==null?repository.image(id, choice):hubImage;
                 attempted = true;
                 thumbnails.setThumbnail(draft.videoId(), image);
             } else {
