@@ -15,7 +15,6 @@ import java.time.*;
 import java.util.*;
 import java.util.function.Supplier;
 
-import static it.chewbecca.youtubeanalytics.growthhub.GrowthHubStore.TaskInput;
 
 @Service
 @ConditionalOnProperty(name="app.growth-hub.enabled", havingValue="true")
@@ -47,7 +46,6 @@ public class GrowthHubReportBuilder {
             var evidence=new LinkedHashMap<String,Object>();
             evidence.put("from",from);evidence.put("to",day);
             evidence.put("dataNote","Metriche YouTube con ritardo prudenziale; i dati assenti non sono zero.");
-            List<TaskInput> tasks=new ArrayList<>();
             String title,summary;
             try {
                 switch(member.id()) {
@@ -58,8 +56,6 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"shorts",()->growth.rank("SUBSCRIBERS","SHORT",from,day,5));
                         capture(evidence,"calendar",()->calendar.between(week.scheduledAt().toInstant(),week.scheduledAt().plusDays(7).toInstant())
                                 .stream().limit(30).toList());
-                        tasks.add(TaskInput.manual("channel","simone:calendar","Controlla il calendario dei prossimi 7 giorni","Pianifica video, Shorts e Reel senza sovrapposizioni; verifica gli asset prima della pubblicazione."));
-                        tasks.add(TaskInput.manual("channel","simone:ideas","Scegli i prossimi video da registrare","Usa i leader della settimana e coordina i temi con Nicola."));
                     }
                     case "matteo-galli" -> {
                         title="Performance e crescita";
@@ -68,8 +64,6 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"evergreen",()->growth.evergreen("VIDEO",day,10));
                         capture(evidence,"subscriberLeaders",()->growth.rank("SUBSCRIBERS","VIDEO",from,day,10));
                         capture(evidence,"videoAudit",()->audit(shared,day));
-                        tasks.add(TaskInput.manual("channel","galli:performance","Valuta crescita, watch time e iscritti","Confronta le metriche e approfondisci le anomalie, senza attribuire causalità automatica."));
-                        tasks.add(TaskInput.manual("channel","galli:evergreen","Valuta i video evergreen in ripresa","Controlla i candidati, l'origine del traffico e la storia delle modifiche."));
                     }
                     case "matteo-segalla" -> {
                         title="Ricavi e ottimizzazioni";
@@ -77,8 +71,6 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"revenue",()->growth.rank("REVENUE","ALL",from,day,10));
                         capture(evidence,"rpm",()->growth.rank("RPM","VIDEO",from,day,10));
                         capture(evidence,"recentOptimizations",()->edits.reviewRecent(1,5,false));
-                        tasks.add(TaskInput.manual("channel","segalla:review","Verifica le ottimizzazioni recenti","Controlla le finestre disponibili, idealmente 14 o 28 giorni. Segnala gli interventi da mantenere."));
-                        tasks.add(TaskInput.manual("channel","segalla:revenue","Valuta le opportunità di monetizzazione","Confronta ricavi, RPM, CPM e copertura; non confondere ricavi stimati e commissioni affiliate."));
                     }
                     case "filippo" -> {
                         title="Copertine e Shorts";
@@ -89,22 +81,15 @@ public class GrowthHubReportBuilder {
                                     &&r.firstWeekImpressions()!=null&&r.firstWeekImpressions()>=500
                                     &&r.firstWeekCtr()!=null&&r.benchmarkCtrMedian()!=null
                                     &&r.firstWeekCtr()<r.benchmarkCtrMedian()*.8).limit(5).toList();
-                            for(var row:candidates) tasks.add(TaskInput.manual(row.video().videoId(),"filippo:thumbnail:"+row.video().videoId(),
-                                    "Valuta la copertina: "+clip(row.video().title(),145),
-                                    "CTR prima settimana "+pct(row.firstWeekCtr())+" vs mediana comparabili "+pct(row.benchmarkCtrMedian())
-                                            +", "+row.firstWeekImpressions()+" impressioni, "+row.peerCount()+" comparabili. Verifica anche titolo e retention."));
                             return Map.of("candidates",candidates,"auditCoverage",audit.total(),"note","Soglia di approfondimento, non prova che la copertina sia la causa.");
                         });
                         capture(evidence,"shorts",()->growth.rank("SUBSCRIBERS","SHORT",from,day,8));
-                        tasks.add(TaskInput.manual("channel","filippo:shorts","Scegli gli Shorts da produrre","Analizza i formati che portano iscritti e concorda il calendario con Simone."));
                     }
                     case "pietro" -> {
                         title="Instagram e community";
                         summary="Controlla i contenuti Instagram e i commenti YouTube che attendono una risposta.";
                         capture(evidence,"instagram",()->instagram.summary(from,day));
                         capture(evidence,"pendingComments",()->pendingComments(week.scheduledAt().atZoneSameInstant(ZoneId.of("Europe/Rome")).toLocalDate().minusDays(1)));
-                        tasks.add(TaskInput.manual("channel","pietro:stories","Organizza le storie della settimana","Prepara quiz, dibattiti e promozioni delle prossime uscite senza generazione automatica di immagini."));
-                        tasks.add(TaskInput.manual("channel","pietro:comments","Verifica i commenti senza risposta","Rispondi ai commenti pertinenti, evita spam e provocazioni. Le bozze automatiche devono essere approvate singolarmente."));
                     }
                     case "nicola" -> {
                         title="SEO, retention e contenuti";
@@ -112,18 +97,13 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"search",()->growth.seo(from,day));
                         capture(evidence,"videoAudit",()->{
                             var report=audit(shared,day);
-                            for(var row:report.videos().stream().filter(r->r.priorityScore()>0).limit(3).toList())
-                                tasks.add(TaskInput.manual(row.video().videoId(),"nicola:seo:"+row.video().videoId(),
-                                        "Approfondisci SEO: "+clip(row.video().title(),155),
-                                        "Verifica ricerche, promessa del titolo, retention e storico. Prepara una proposta esatta solo se giustificata."));
                             return report;
                         });
-                        tasks.add(TaskInput.manual("channel","nicola:topics","Proponi nuovi argomenti e collegamenti","Usa le ricerche reali del canale; controlla playlist, capitoli e link interni."));
                     }
                     default -> throw new IllegalStateException("Ruolo sconosciuto");
                 }
                 boolean partial=evidence.values().stream().anyMatch(v->v instanceof Map<?,?> m&&"UNAVAILABLE".equals(m.get("status")));
-                store.saveReport(week,member.id(),partial?"PARTIAL":"READY",title,summary,evidence,tasks);
+                store.saveReport(week,member.id(),partial?"PARTIAL":"READY",title,summary,evidence,List.of());
                 if(!partial)good++;
             } catch(RuntimeException e) {
                 log.warn("growth_hub_report member={} exception={}",member.id(),e.getClass().getSimpleName());
