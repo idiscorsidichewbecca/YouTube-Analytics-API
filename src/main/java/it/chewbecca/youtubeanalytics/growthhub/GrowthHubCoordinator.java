@@ -149,6 +149,7 @@ public class GrowthHubCoordinator {
 
     static boolean supportsAction(String member,String kind) {
         if(member==null||kind==null)return false;
+        if("VIDEO_THUMBNAIL".equals(kind))return "filippo".equals(member);
         if(Set.of("COMMENT_REPLY","PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD").contains(kind))return "matteo-galli".equals(member);
         return Set.of("simone","matteo-galli","matteo-segalla","nicola").contains(member)
                 &&Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(kind);
@@ -172,6 +173,19 @@ public class GrowthHubCoordinator {
                 action.equals("TITLE")?"Aggiorna il titolo":"Aggiorna la descrizione",reason,
                 draft.previous(),proposed,draft.id(),draft.revision(),choice);
         return store.stage(w,member,input);
+    }
+
+    public Task stageThumbnail(String weekId,String videoId,String reason,List<byte[]> images) {
+        var w=openWeek(weekId);
+        checkVideo(w,"filippo",videoId);
+        var draft=edits.prepareHubThumbnail(videoId,reason,images);
+        try{
+            String hashes=new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(draft.options());
+            String title=advisor.owned(videoId).title();
+            if(title.length()>180)title=title.substring(0,180);
+            return store.stageThumbnail(w,new TaskInput("VIDEO_THUMBNAIL",videoId,"video:"+videoId,
+                "Copertina: "+title,reason,draft.previous(),hashes,draft.id(),draft.revision(),null),images);
+        }catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException("Bozza non serializzabile",e);}
     }
 
     public Task stageComment(String weekId,String threadId,String commentId,String reply,String reason) {
@@ -278,13 +292,15 @@ public class GrowthHubCoordinator {
             var w=store.week(t.weekId());
             if(!w.channelId().equals(advisor.channel())) {
                 state="STALE";code="CHANNEL_CHANGED";
-            } else if(supportsAction(t.memberId(),t.kind())&&List.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(t.kind())) {
+            } else if(supportsAction(t.memberId(),t.kind())&&List.of("VIDEO_TITLE","VIDEO_DESCRIPTION","VIDEO_THUMBNAIL").contains(t.kind())) {
                 var draft=edits.preview(t.sourceId());
                 if(!t.targetId().equals(draft.videoId())||!t.kind().equals("VIDEO_"+draft.action())
                         ||!Objects.equals(t.beforeText(),draft.previous())||draft.revision()!=t.sourceRevision()) {
                     state="STALE";code="DRAFT_CHANGED";
                 }else {
-                    var r=edits.applyDashboardApproved(t.sourceId(),t.sourceRevision(),t.sourceChoice(),t.afterText(),dryRun);
+                    var r="VIDEO_THUMBNAIL".equals(t.kind())
+                            ?edits.applyDashboardThumbnail(t.sourceId(),t.sourceRevision(),t.sourceChoice(),t.afterText(),store.executionThumbnail(t),dryRun)
+                            :edits.applyDashboardApproved(t.sourceId(),t.sourceRevision(),t.sourceChoice(),t.afterText(),dryRun);
                     code=r.status();state=switch(code) {
                         case "APPLIED","ALREADY_APPLIED","RECONCILED" -> "APPLIED";
                         case "WOULD_APPLY","WOULD_RECONCILE" -> "DRY_RUN";
