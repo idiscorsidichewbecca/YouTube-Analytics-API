@@ -46,7 +46,7 @@ public class ChewbeccaGrowthHubMcpTools {
             tool.tool("chewbecca_hub_stage_video_action",DATA+"""
                 Registra una proposta testuale precisa assegnata al responsabile indicato per una settimana aperta.
                 Galli: performance; Segalla: monetizzazione; Nicola: SEO; Simone: metadati di contenuti già caricati;
-                Filippo: metadati Shorts già caricati. Mai attività manuali da approvare. Nessuna immagine o MP4.
+                Filippo e Pietro sono profili di sola consulenza: nessuna proposta eseguibile. Nessuna immagine o MP4.
                 Prima usa metriche, contesto e storico del video per verificare pertinenza e cooldown.
                 Massimo 10 proposte a persona, anche considerando quelle ancora attive delle settimane passate.
                 Se una proposta è scaduta, riproponila soltanto se nuovi dati giustificano un nuovo intervento.
@@ -54,7 +54,7 @@ public class ChewbeccaGrowthHubMcpTools {
                 fornisci un testo completo e scelta A; mantieni link e capitoli esistenti. Non fare supposizioni.
                 La dashboard mostra il valore prima e dopo. Solo il responsabile assegnato autenticato può approvare la revisione
                 in dashboard. Questa azione NON approva né modifica YouTube e non genera copertine.
-                """,Map.of("week_id",text(),"member_id",strings("simone","matteo-galli","matteo-segalla","filippo","nicola"),"video_id",text(),"action",strings("TITLE","DESCRIPTION"),
+                """,Map.of("week_id",text(),"member_id",strings("simone","matteo-galli","matteo-segalla","nicola"),"video_id",text(),"action",strings("TITLE","DESCRIPTION"),
                         "reason",text(),"options",array(text()),"choice",strings("A","B","C")),
                 List.of("week_id","member_id","video_id","action","reason","options","choice"),APPROVAL,
                 args->out(hub.stageVideo(required(args,"week_id"),required(args,"member_id"),required(args,"video_id"),required(args,"action"),

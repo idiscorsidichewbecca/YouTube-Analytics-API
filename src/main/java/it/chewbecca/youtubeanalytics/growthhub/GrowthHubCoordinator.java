@@ -137,7 +137,7 @@ public class GrowthHubCoordinator {
     static boolean supportsAction(String member,String kind) {
         if(member==null||kind==null)return false;
         if("COMMENT_REPLY".equals(kind))return "matteo-galli".equals(member);
-        return Set.of("simone","matteo-galli","matteo-segalla","filippo","nicola").contains(member)
+        return Set.of("simone","matteo-galli","matteo-segalla","nicola").contains(member)
                 &&Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(kind);
     }
 
