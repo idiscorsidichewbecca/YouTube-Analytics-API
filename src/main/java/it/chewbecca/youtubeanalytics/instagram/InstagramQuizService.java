@@ -30,6 +30,58 @@ public class InstagramQuizService {
         return db.queryForList("SELECT q.question,q.answer,q.source,q.continuity,q.quiz_day,b.status FROM ig_quiz q JOIN ig_quiz_batch b ON b.id=q.batch_id WHERE q.account_id=? AND q.reservation_key='ACTIVE' ORDER BY q.quiz_day DESC,q.id LIMIT 50 OFFSET ?",account(),(page-1)*50);
     }
     public Map<String,Object> context(){return Map.of("youtubeCalendarRule","Proteggi 17:00-24:00 di ogni giorno con video o Short; entrambe le storie visibili 24h; intervallo minimo, sposta in avanti e ricontrolla prima di approvare e pubblicare", "historyPageSize",50,"zone","Europe/Rome","morningHours",List.of(8,9,10,11),"afternoonHours",List.of(15,16,17),"questionSlots",QuizSlots.choose("QUESTION",samples("QUESTION"),0).evidence(),"answerSlots",QuizSlots.choose("ANSWER",samples("ANSWER"),0).evidence(),"weekdayEvidence",QuizSlots.weekdays(samples("QUESTION"),samples("ANSWER")),"style","Template ufficiale 1080x1920: nero, cornice e logo originali del canale, giallo #FED000. Il backend aggiunge solo testo bianco e oro, senza immagini AI. Domanda aperta e risposta con fonte. Anteprime obbligatorie prima della conferma.");}
+    /** Read-only recommendations: reach observations at comparable story age, not live follower presence. */
+    public Map<String,Object> storyTiming() {
+        var zone=ROME;
+        var samples=db.query("""
+                SELECT published_at,reach_count,kind FROM ig_quiz_story
+                WHERE account_id=? AND status='PUBLISHED' AND reach_count IS NOT NULL
+                  AND published_at>=? ORDER BY published_at DESC LIMIT 1000
+                """,(r,n)->Map.entry(r.getString("kind"),new QuizSlots.Sample(
+                    r.getObject("published_at",OffsetDateTime.class).atZoneSameInstant(zone).getHour(),
+                    r.getLong("reach_count"),
+                    r.getObject("published_at",OffsetDateTime.class).atZoneSameInstant(zone).getDayOfWeek())),
+                account(),now().minusDays(120));
+        var releases=calendar.snapshot();
+        var result=new ArrayList<Map<String,Object>>();
+        var today=now().atZoneSameInstant(zone).toLocalDate();
+        for(int i=1;i<=7;i++){
+            var date=today.plusDays(i);
+            var row=new LinkedHashMap<String,Object>();
+            row.put("date",date.toString());row.put("weekday",date.getDayOfWeek().name());
+            var slots=new ArrayList<Map<String,Object>>();
+            for(String kind:List.of("QUESTION","ANSWER")){
+                var all=samples.stream().filter(s->kind.equals(s.getKey())).map(Map.Entry::getValue).toList();
+                var daily=all.stream().filter(s->s.weekday()==date.getDayOfWeek()).toList();
+                var choice=QuizSlots.choose(kind,daily,i);
+                String basis="SAME_WEEKDAY";
+                if(!"BEST_OBSERVED_MEDIAN".equals(choice.method())){
+                    choice=QuizSlots.choose(kind,all,i);basis="ALL_DAYS";
+                }
+                var supported=choice.evidence().stream().filter(e->e.samples()>=3).count();
+                var ranked=new ArrayList<>(choice.evidence());
+                ranked.sort(Comparator.comparing((QuizSlots.Evidence e)->e.samples()>=3&&supported>=2)
+                        .reversed().thenComparing(e->e.samples()>=3&&supported>=2?e.medianReach():-1d,Comparator.reverseOrder())
+                        .thenComparingInt(e->e.hour()==(kind.equals("QUESTION")?9:16)?0:1));
+                var candidate=ranked.stream().filter(e->YouTubeStoryWindows.conflict(
+                        date.atTime(e.hour(),0).atZone(zone).toInstant(),releases).isEmpty()).findFirst();
+                if(candidate.isPresent()){
+                    var e=candidate.get();boolean observed=supported>=2&&e.samples()>=3;
+                    var slot=new LinkedHashMap<String,Object>();
+                    slot.put("kind",kind);slot.put("time",String.format(Locale.ROOT,"%02d:00",e.hour()));
+                    slot.put("samples",e.samples());slot.put("medianReach",e.medianReach());
+                    slot.put("confidence",observed?e.confidence():"EXPLORATION");
+                    slot.put("basis",observed?basis:"NO_RELIABLE_COMPARISON");
+                    slots.add(slot);
+                }
+            }
+            row.put("slots",slots);
+            row.put("note",slots.isEmpty()?"Nessuna fascia compatibile con le uscite YouTube protette.":"Calendario verificato al momento della raccolta.");
+            result.add(row);
+        }
+        return Map.of("zone","Europe/Rome","sampleCount",samples.size(),"days",result,
+                "note","Copertura storica di storie gestite dal sistema, misurata a età comparabile. Non equivale alla presenza online dei follower. In assenza di confronto affidabile, orari esplorativi; ricontrollare il calendario prima della pubblicazione.");
+    }
     @Transactional
     public Batch prepare(LocalDate start,int interval,List<QuizInput> entries){
         if(entries==null||entries.isEmpty()||entries.size()>20||interval<1||interval>30||start==null) throw new IllegalArgumentException("Da 1 a 20 quiz, intervallo 1-30 giorni");
