@@ -151,6 +151,7 @@ public class GrowthHubCoordinator {
         if(!List.of("TITLE","DESCRIPTION").contains(action))throw new IllegalArgumentException("Solo titoli e descrizioni; copertine manuali");
         int selected=List.of("A","B","C").indexOf(choice);
         if(selected<0||selected>=options.size())throw new IllegalArgumentException("Seleziona un'alternativa esatta");
+        if(edits.hubCooldown(videoId))throw new ResponseStatusException(CONFLICT,"Attendi 14 giorni dall’ultima modifica effettivamente applicata al video");
         store.assertCanStage(w,member,"video:"+videoId);
         var draft=edits.prepare(videoId,action,reason,options,List.of());
         String proposed=draft.options().get(selected);
