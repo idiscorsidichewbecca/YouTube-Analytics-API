@@ -42,6 +42,11 @@ public class GrowthHubAdminController {
     }
     @GetMapping("/accounts")
     public ResponseEntity<?> accounts(Authentication auth) { admin(auth);return response(store.loginProfiles()); }
+    @PostMapping("/accounts/{username}/invite")
+    public ResponseEntity<?> invite(Authentication auth,@RequestHeader("X-Growth-Admin") String header,
+                                    @PathVariable String username) {
+        mutate(auth,header);return response(store.issueInvite(username,true));
+    }
     @PutMapping("/accounts/{username}")
     public ResponseEntity<?> provision(Authentication auth,@RequestHeader("X-Growth-Admin") String header,
                                        @PathVariable String username,@RequestBody GrowthHubLoginController.Password request) {

@@ -7,6 +7,17 @@ import static org.mockito.Mockito.*;
 import static org.springframework.http.HttpStatus.FORBIDDEN;
 
 class GrowthHubLoginControllerTest {
+    @Test void onlyAdminCanIssueInvitations() {
+        var store=mock(GrowthHubStore.class);
+        var controller=new GrowthHubLoginController(store,mock(GrowthHubCoordinator.class));
+        doThrow(new ResponseStatusException(FORBIDDEN)).when(store).requireHubAdmin("member-token");
+        assertThatThrownBy(()->controller.invite("member-token","nicola")).isInstanceOf(ResponseStatusException.class);
+        verify(store,never()).issueInvite(any(),anyBoolean());
+    }
+    @Test void unauthorizedLoginIsNotInternalServerError() {
+        var handler=new GrowthHubExceptionHandler();
+        assertThat(handler.status(new ResponseStatusException(org.springframework.http.HttpStatus.UNAUTHORIZED,"Credenziali non valide")).getStatusCode().value()).isEqualTo(401);
+    }
     @Test void cannotReadAdminProfilesWithoutAuthorizedSession() {
         var store=mock(GrowthHubStore.class);
         var coordinator=mock(GrowthHubCoordinator.class);

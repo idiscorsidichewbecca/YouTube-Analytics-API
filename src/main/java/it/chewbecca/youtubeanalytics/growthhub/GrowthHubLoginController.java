@@ -21,6 +21,10 @@ public class GrowthHubLoginController {
     public ResponseEntity<?> login(@RequestBody Login request) {
         return response(store.login(request.username(),request.password()));
     }
+    @PostMapping("/session/first-access")
+    public ResponseEntity<?> firstAccess(@RequestBody FirstAccess request) {
+        return response(store.firstAccess(request.username(),request.code(),request.password()));
+    }
     @PostMapping("/session/password")
     public ResponseEntity<?> change(@RequestHeader(value="X-Growth-Token",required=false) String token,
                                     @RequestBody Password request) {
@@ -52,6 +56,11 @@ public class GrowthHubLoginController {
     public ResponseEntity<?> accounts(@RequestHeader(value="X-Growth-Token",required=false) String token) {
         store.requireHubAdmin(token);return response(store.loginProfiles());
     }
+    @PostMapping("/admin/accounts/{username}/invite")
+    public ResponseEntity<?> invite(@RequestHeader(value="X-Growth-Token",required=false) String token,
+                                    @PathVariable String username) {
+        store.requireHubAdmin(token);return response(store.issueInvite(username,false));
+    }
     @PutMapping("/admin/accounts/{username}")
     public ResponseEntity<?> provision(@RequestHeader(value="X-Growth-Token",required=false) String token,
                                        @PathVariable String username,@RequestBody Password request) {
@@ -67,5 +76,6 @@ public class GrowthHubLoginController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
     public record Login(String username,String password) {}
+    public record FirstAccess(String username,String code,String password) {}
     public record Password(String password) {}
 }

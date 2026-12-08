@@ -70,3 +70,7 @@ Single scheduled worker, up to 5 claims per tick; at most 10 new and 10 active p
 Memory guard pauses at 80% of cgroup limit and resumes at 70%; fallback heap signal if unavailable. This is not a guarantee against container OOM, especially under concurrent legacy operations. Pool max 2, min idle 0. Reports and related tasks expire after 28 days; interrupted execution becomes UNKNOWN, no blind retries. No long-term archive of raw YouTube data is enabled here. API-policy review, real integration tests, and load tests remain necessary before live automated writes.
 
 The feature is initially deployed in dry-run. No external publication, title edit or comment reply is authorized merely by deployment.
+
+## First access by invitation
+
+Apply `V4__first_access.sql` before deploying. The existing administrator can generate a private single-use invitation for each unconfigured identity (including the separate Hub admin). The Hub admin can invite team members only. Invite links contain a high-entropy secret in the fragment, removed from the browser address on load. The database holds only its digest and seven-day expiry. The invite is consumed atomically when the recipient chooses a password (14 characters minimum). No username-only public registration. The legacy administrator bootstrap remains protected by existing global authentication. The Hub-specific exception handler preserves 401/403/409 HTTP responses instead of mapping them to 500.
