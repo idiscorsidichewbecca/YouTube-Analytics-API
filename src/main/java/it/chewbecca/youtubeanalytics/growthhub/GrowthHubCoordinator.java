@@ -136,7 +136,7 @@ public class GrowthHubCoordinator {
 
     static boolean supportsAction(String member,String kind) {
         if(member==null||kind==null)return false;
-        if("COMMENT_REPLY".equals(kind))return "pietro".equals(member);
+        if("COMMENT_REPLY".equals(kind))return "matteo-galli".equals(member);
         return Set.of("simone","matteo-galli","matteo-segalla","filippo","nicola").contains(member)
                 &&Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(kind);
     }
@@ -162,13 +162,13 @@ public class GrowthHubCoordinator {
 
     public Task stageComment(String weekId,String threadId,String commentId,String reply,String reason) {
         var w=openWeek(weekId);
-        store.assertCanStage(w,"pietro","comment:"+threadId);
+        store.assertCanStage(w,"matteo-galli","comment:"+threadId);
         var batch=community.prepare(List.of(new CommunityManager.Proposal(threadId,commentId,reply,"MEDIUM",reason)));
         var item=batch.items().getFirst();
         if(!"DRAFT".equals(item.status()))throw new IllegalArgumentException("Commento da gestire manualmente");
         var input=new TaskInput("COMMENT_REPLY",threadId,"comment:"+threadId,"Rispondi a un commento",
                 reason,item.original(),item.reply(),batch.id(),batch.revision(),null);
-        return store.stage(w,"pietro",input);
+        return store.stage(w,"matteo-galli",input);
     }
 
     private void execute(Task t) {
