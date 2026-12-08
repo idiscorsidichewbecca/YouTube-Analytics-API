@@ -40,6 +40,12 @@ springdoc:
   api-docs:
     path: /v3/api-docs
 app:
+  growth-hub:
+    enabled: ${APP_GROWTH_HUB_ENABLED:false}
+    jdbc-url: ${GROWTH_HUB_JDBC_URL:}
+    username: ${GROWTH_HUB_DB_USERNAME:}
+    password: ${GROWTH_HUB_DB_PASSWORD:}
+    dry-run: ${APP_GROWTH_HUB_DRY_RUN:true}
   community:
     enabled: ${APP_COMMUNITY_ENABLED:false}
     dry-run: ${APP_COMMUNITY_DRY_RUN:true}

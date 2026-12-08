@@ -1,0 +1,52 @@
+package it.chewbecca.youtubeanalytics.growthhub;
+
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.Map;
+
+import static org.springframework.http.HttpStatus.FORBIDDEN;
+
+/** Existing ADMIN authentication plus a non-simple request header on every mutation. */
+@RestController
+@RequestMapping("/admin/growth-hub")
+@ConditionalOnProperty(name="app.growth-hub.enabled",havingValue="true")
+public class GrowthHubAdminController {
+    private final GrowthHubStore store;
+    private final GrowthHubCoordinator coordinator;
+    public GrowthHubAdminController(GrowthHubStore store,GrowthHubCoordinator coordinator) {
+        this.store=store;this.coordinator=coordinator;
+    }
+    private void admin(Authentication authentication) {
+        if(authentication==null||authentication.getAuthorities().stream().noneMatch(a->"ROLE_ADMIN".equals(a.getAuthority())))
+            throw new ResponseStatusException(FORBIDDEN,"Solo admin");
+    }
+    private void mutate(Authentication auth,String header) {
+        admin(auth);
+        if(!"true".equals(header))throw new ResponseStatusException(FORBIDDEN,"Header X-Growth-Admin richiesto");
+    }
+    @GetMapping("/status")
+    public ResponseEntity<?> status(Authentication auth) { admin(auth);return response(coordinator.status()); }
+    @GetMapping("/members")
+    public ResponseEntity<?> members(Authentication auth) { admin(auth);return response(store.members()); }
+    @PutMapping("/schedule")
+    public ResponseEntity<?> schedule(Authentication auth,@RequestHeader("X-Growth-Admin") String header,
+                                       @RequestBody GrowthHubStore.Schedule schedule) {
+        mutate(auth,header);return response(coordinator.updateSchedule(schedule));
+    }
+    @PostMapping("/members/{id}/rotate-token")
+    public ResponseEntity<?> rotate(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String id) {
+        mutate(auth,header);return response(store.rotateToken(id));
+    }
+    @PostMapping("/members/{id}/revoke-token")
+    public ResponseEntity<?> revoke(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String id) {
+        mutate(auth,header);store.revokeToken(id);return response(Map.of("memberId",id,"status","REVOKED"));
+    }
+    private static ResponseEntity<?> response(Object body) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
+    }
+}

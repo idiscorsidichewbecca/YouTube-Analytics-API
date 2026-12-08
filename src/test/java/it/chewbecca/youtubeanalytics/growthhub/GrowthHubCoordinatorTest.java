@@ -1,0 +1,22 @@
+package it.chewbecca.youtubeanalytics.growthhub;
+
+import org.junit.jupiter.api.Test;
+import java.time.*;
+import static org.assertj.core.api.Assertions.*;
+import static it.chewbecca.youtubeanalytics.growthhub.GrowthHubStore.Schedule;
+
+class GrowthHubCoordinatorTest {
+    @Test void defaultScheduleUsesRomeAndNextDayExecution() {
+        var schedule = new Schedule(7, LocalTime.of(15,0), LocalTime.of(7,0), true,1);
+        var key = GrowthHubCoordinator.weekKey(LocalDate.of(2026,12,13));
+        assertThat(key).isEqualTo(LocalDate.of(2026,12,7));
+        assertThat(GrowthHubCoordinator.scheduledAt(key,schedule)).isEqualTo(OffsetDateTime.parse("2026-12-13T15:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.executionAt(key,schedule)).isEqualTo(OffsetDateTime.parse("2026-12-14T07:00:00+01:00"));
+    }
+    @Test void summerScheduleUsesDaylightSaving() {
+        var schedule = new Schedule(7, LocalTime.of(15,0), LocalTime.of(7,0), true,1);
+        var key = GrowthHubCoordinator.weekKey(LocalDate.of(2027,7,4));
+        assertThat(GrowthHubCoordinator.scheduledAt(key,schedule)).isEqualTo(OffsetDateTime.parse("2027-07-04T15:00:00+02:00"));
+        assertThat(GrowthHubCoordinator.executionAt(key,schedule)).isEqualTo(OffsetDateTime.parse("2027-07-05T07:00:00+02:00"));
+    }
+}

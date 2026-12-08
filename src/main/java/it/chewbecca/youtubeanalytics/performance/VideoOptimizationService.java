@@ -117,15 +117,27 @@ public class VideoOptimizationService {
     public Preview preview(String id) { return preview(repository.draft(advisor.channel(), id)); }
 
     public ApplyResult apply(String id, int revision, String choice, String confirmation, boolean simulate) {
+        return applySelection(id, revision, choice, confirmation, simulate, null);
+    }
+
+    /** Internal scheduler only: caller must verify a persisted, authenticated dashboard approval. Never an MCP tool. */
+    public ApplyResult applyDashboardApproved(String id, int revision, String choice, String exactValue, boolean simulate) {
+        return applySelection(id, revision, choice, null, simulate, Objects.requireNonNull(exactValue));
+    }
+
+    private ApplyResult applySelection(String id, int revision, String choice, String confirmation, boolean simulate, String approvedValue) {
         String owner = advisor.channel();
         var draft = repository.draft(owner, id);
         var options = preview(draft).options();
         int index = CHOICES.indexOf(choice);
         if (revision != draft.revision() || index < 0 || index >= options.size()
-                || !confirmation(draft, choice).equals(confirmation)) {
+                || (approvedValue == null && !confirmation(draft, choice).equals(confirmation))) {
             throw new IllegalArgumentException("Conferma la lettera e la revisione mostrate per questo intervento");
         }
         String selected = options.get(index);
+        if (approvedValue != null && (!List.of("TITLE", "DESCRIPTION").contains(draft.action()) || !approvedValue.equals(selected))) {
+            throw new IllegalStateException("Dashboard approval does not match the exact textual proposal");
+        }
         boolean simulation = simulate || dryRun;
         if (draft.state().equals("APPLIED")) {
             if (!Objects.equals(draft.applied(), selected)) throw new IllegalStateException("È stata applicata un'altra opzione");
