@@ -425,6 +425,14 @@ public class GrowthHubStore {
 
     public Task stage(Week week,String member,TaskInput input) { return stage(week,member,input,null); }
     public Task stage(Week week,String member,TaskInput input,Object payload) {
+        return stage(week,member,input,payload,List.of());
+    }
+    public Task stageThumbnail(Week week,TaskInput input,List<byte[]> images) {
+        if(!"VIDEO_THUMBNAIL".equals(input.kind())||images.size()!=3||images.stream().anyMatch(i->i==null||i.length==0||i.length>400000))
+            throw new ResponseStatusException(BAD_REQUEST,"Servono tre immagini JPEG entro 400 KB");
+        return stage(week,"filippo",input,null,images);
+    }
+    private Task stage(Week week,String member,TaskInput input,Object payload,List<byte[]> images) {
         String encoded=null;
         if(payload!=null) {
             try { encoded=json.writeValueAsString(payload); }
@@ -441,7 +449,15 @@ public class GrowthHubStore {
             lockMember(member);
             assertCanStage(locked,member,input.key());
             if(unchangedExpired(member,input))throw new ResponseStatusException(CONFLICT,"Proposta scaduta identica: serve una nuova valutazione basata sui dati attuali");
-            return insertTask(locked,member,input,durable);
+            if("VIDEO_THUMBNAIL".equals(input.kind())){
+                if(images.size()!=3)throw new ResponseStatusException(BAD_REQUEST,"Immagini mancanti");
+                Integer count=db.queryForObject("select count(*) from gh_thumbnail_image",Integer.class);
+                if(count==null||count+3>30)throw new ResponseStatusException(CONFLICT,"Limite 30 immagini attive raggiunto");
+            } else if(!images.isEmpty())throw new ResponseStatusException(BAD_REQUEST,"Tipo non supportato");
+            var task=insertTask(locked,member,input,durable);
+            for(int i=0;i<images.size();i++)db.update("insert into gh_thumbnail_image(task_id,choice,image) values(?,?,?)",
+                    task.id(),String.valueOf((char)('A'+i)),images.get(i));
+            return task;
         });
     }
     /** Read only an execution-claimed revision; never expose payloads through team APIs. */
@@ -465,6 +481,22 @@ public class GrowthHubStore {
         });
         return rows.isEmpty()?json.createObjectNode():rows.getFirst();
     }
+    /** Only the assigned authenticated member may read unexpired drafts. No public image URLs. */
+    public byte[] thumbnailImage(Member member,String id,String choice){
+        if(choice==null||!Set.of("A","B","C").contains(choice)||!"filippo".equals(member.id()))throw new ResponseStatusException(FORBIDDEN,"Copertina riservata");
+        return one(db.query("""
+            select i.image from gh_thumbnail_image i join gh_task t on t.id=i.task_id join gh_week w on w.id=t.week_id
+            where t.id=? and t.member_id=? and t.kind='VIDEO_THUMBNAIL' and i.choice=? and w.expires_at>?
+            and ((t.status='PENDING' and t.expires_at>?) or t.status in ('APPROVED','EXECUTING','UNKNOWN','FAILED','DRY_RUN','STALE'))
+            """,(r,n)->r.getBytes(1),id,member.id(),choice,now(),now()),"Copertina non disponibile");
+    }
+    public byte[] executionThumbnail(Task task){
+        return one(db.query("""
+            select i.image from gh_thumbnail_image i join gh_task t on t.id=i.task_id
+            where t.id=? and t.kind='VIDEO_THUMBNAIL' and t.member_id='filippo' and t.status='EXECUTING'
+            and t.revision=? and i.choice=t.source_choice
+            """,(r,n)->r.getBytes(1),task.id(),task.revision()),"Immagine approvata non disponibile");
+    }
     private Task findTask(String id) {
         return one(db.query("select * from gh_task where id=?",GrowthHubStore::task,id),"Attività non trovata");
     }
@@ -474,6 +506,9 @@ public class GrowthHubStore {
     }
 
     public Task decide(Member member,String id,int revision,String decision) {
+        return decide(member,id,revision,decision,null);
+    }
+    public Task decide(Member member,String id,int revision,String decision,String choice) {
         if(decision==null||!Set.of("APPROVED","REJECTED","DONE").contains(decision))
             throw new ResponseStatusException(BAD_REQUEST,"Decisione non valida");
         var result=tx.execute(s->{
@@ -494,7 +529,24 @@ public class GrowthHubStore {
                 if(!manual||!"APPROVED".equals(task.status())) throw new ResponseStatusException(CONFLICT,"Solo attività manuale approvata");
             } else if(!List.of("PENDING","APPROVED").contains(task.status()))
                 throw new ResponseStatusException(CONFLICT,"Attività non modificabile");
-            if("APPROVED".equals(decision)&&"APPROVED".equals(task.status()))return task;
+            boolean thumbnail="VIDEO_THUMBNAIL".equals(task.kind());
+            if("APPROVED".equals(decision)&&"APPROVED".equals(task.status())) {
+                if(thumbnail&&!Objects.equals(choice,task.sourceChoice()))
+                    throw new ResponseStatusException(CONFLICT,"Alternativa già selezionata");
+                return task;
+            }
+            String approvedHash=null;
+            if(thumbnail&&"APPROVED".equals(decision)){
+                if(choice==null||!Set.of("A","B","C").contains(choice))throw new ResponseStatusException(BAD_REQUEST,"Scegli una copertina");
+                byte[] image=one(db.query("select image from gh_thumbnail_image where task_id=? and choice=?",
+                        (r,i)->r.getBytes(1),task.id(),choice),"Copertina non disponibile");
+                try{
+                    var options=json.readTree(task.afterText());
+                    approvedHash=options.path(choice.charAt(0)-'A').asText();
+                    String actual="SHA-256 "+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image));
+                    if(!actual.equals(approvedHash))throw new ResponseStatusException(CONFLICT,"Immagine diversa dalla proposta");
+                }catch(ResponseStatusException e){throw e;}catch(Exception e){throw new ResponseStatusException(CONFLICT,"Immagine non verificabile");}
+            }
             OffsetDateTime due=null;
             if(!manual&&"APPROVED".equals(decision)) {
                 due=time.isBefore(week.executeAt())?week.executeAt():GrowthHubCoordinator.nextExecution(time,schedule());
@@ -503,6 +555,10 @@ public class GrowthHubStore {
             }
             db.update("update gh_task set status=?,revision=revision+1,decided_at=?,decided_by=?,completed_at=?,execution_due_at=? where id=? and revision=?",
                     decision,"DONE".equals(decision)?task.decidedAt():time,member.id(),"DONE".equals(decision)?time:null,due,id,revision);
+            if(approvedHash!=null){
+                db.update("update gh_task set source_choice=?,after_text=? where id=?",choice,approvedHash,id);
+                db.update("delete from gh_thumbnail_image where task_id=? and choice<>?",id,choice);
+            }
             var updated=findTask(id);audit(updated,member.id(),decision);
             if("REJECTED".equals(decision)) {
                 String key=db.queryForObject("select dedupe_key from gh_task where id=?",String.class,id);
@@ -549,6 +605,7 @@ public class GrowthHubStore {
             int n=db.update("update gh_task set status=?,result_code=?,provider_result_id=?,completed_at=?,revision=revision+1 where id=? and status='EXECUTING' and revision=?",
                     state,code,providerId,now(),t.id(),t.revision());
             if(n==1){
+                if("VIDEO_THUMBNAIL".equals(t.kind())&&"APPLIED".equals(state))db.update("delete from gh_thumbnail_image where task_id=?",t.id());
                 audit(findTask(t.id()),t.memberId(),state);
                 if("APPLIED".equals(state))db.update("update gh_week set expires_at=greatest(expires_at,?) where id=?",now().plusDays(28),t.weekId());
             }
@@ -569,7 +626,10 @@ public class GrowthHubStore {
                     where ((status='PENDING' or (status='APPROVED' and kind='MANUAL')) and expires_at<=?)
                     or (status='APPROVED' and kind<>'MANUAL' and execution_due_at<=?) returning *
                     """,GrowthHubStore::task,time,time,time.minusHours(24));
-            expired.forEach(task->audit(task,task.memberId(),"EXPIRED"));
+            expired.forEach(task->{
+                audit(task,task.memberId(),"EXPIRED");
+                if("VIDEO_THUMBNAIL".equals(task.kind()))db.update("delete from gh_thumbnail_image where task_id=?",task.id());
+            });
         });
     }
 
