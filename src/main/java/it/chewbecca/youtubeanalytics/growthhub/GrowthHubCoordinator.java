@@ -101,6 +101,7 @@ public class GrowthHubCoordinator {
             refreshedWeeks=Instant.EPOCH;
         }
         if(Duration.between(refreshedWeeks,clock.instant()).compareTo(Duration.ofHours(1))>=0) {
+            store.recoverExecution();
             knownWeeks=store.weeks();refreshedWeeks=clock.instant();
         }
         boolean due=knownWeeks.stream().anyMatch(w->List.of("READY","PARTIAL").contains(w.status())
