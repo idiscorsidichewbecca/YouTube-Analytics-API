@@ -9,7 +9,10 @@ type Task = {id:string;weekId:string;kind:string;targetId:string;title:string;re
 type Overview = {member:Member;reports:Report[];tasks:Task[];activeCount:number;limit:number};
 type Schedule = {day:number;reportTime:string;executionTime:string;enabled:boolean;revision:number};
 type Status = {schedule:Schedule;dryRun:boolean};
-type Session = {mode:'member'|'admin';header:string};
+type Session = {mode:'member'|'admin';header:string;legacy?:boolean};
+type LoginResult = {token:string;role:'member'|'admin';username:string;mustChangePassword:boolean;expiresAt:string};
+type LoginProfile = {username:string;memberId:string|null;configured:boolean;mustChangePassword:boolean};
+const adminBase=(s:Session)=>s.legacy?'/admin/growth-hub':'/growth-hub/admin';
 type Tab = 'tasks'|'reports'|'results'|'settings';
 
 const paths:Record<string,React.ReactNode> = {
@@ -42,11 +45,12 @@ const dayCount=(t:Task)=>Math.max(0,Math.ceil((Date.parse(t.expiresAt)-Date.now(
 function tone(t:Task){if(t.feedback.attentionRequired||t.status==='EXPIRED'||(t.status==='PENDING'&&expired(t)))return 'warn';if(['SUCCEEDED','COMPLETED'].includes(state(t)))return 'good';if(state(t)==='FAILED')return 'warn';return 'neutral'}
 async function api<T>(url:string,session:Session,method='GET',body?:unknown):Promise<T>{
  const headers:Record<string,string>={'Accept':'application/json'};
- if(session.mode==='admin'){headers.Authorization=session.header;headers['X-Growth-Admin']='true'}else headers['X-Growth-Token']=session.header;
+ if(session.legacy){headers.Authorization=session.header;headers['X-Growth-Admin']='true'}else if(session.header)headers['X-Growth-Token']=session.header;
  if(body!==undefined)headers['Content-Type']='application/json';
  const response=await fetch(url,{method,headers,cache:'no-store',credentials:'omit',body:body===undefined?undefined:JSON.stringify(body)});
  if(!response.ok){
   if(response.status===401||response.status===403)throw Error('Accesso non valido o autorizzazione mancante.');
+  if(response.status===400)throw Error('Controlla i dati inseriti. La password iniziale deve avere almeno 12 caratteri, quella nuova almeno 14.');
   if(response.status===409)throw Error('La proposta è cambiata, scaduta o ha raggiunto il limite. Aggiorna la schermata.');
   if(response.status===404)throw Error('Elemento non disponibile. Potrebbe essere stato rimosso.');
   throw Error('Il servizio non è disponibile in questo momento. Riprova.');
@@ -57,14 +61,14 @@ async function api<T>(url:string,session:Session,method='GET',body?:unknown):Pro
 function Brand(){return <div className="brand"><div className="brand-mark"><Icon name="spark" size={23}/></div><div><strong>CHEWBECCA</strong><small>STUDIO / GROWTH HUB</small></div></div>}
 function App(){
  const [session,setSession]=useState<Session|null>(null);
- const [mode,setMode]=useState<'member'|'admin'>('member');
- const [token,setToken]=useState(''),[user,setUser]=useState(''),[password,setPassword]=useState('');
+ const [legacy,setLegacy]=useState(false),[initial,setInitial]=useState<LoginResult|null>(null);
+ const [user,setUser]=useState(''),[password,setPassword]=useState(''),[passwordAgain,setPasswordAgain]=useState('');
  const [data,setData]=useState<Overview|null>(null),[members,setMembers]=useState<Member[]>([]),[profile,setProfile]=useState('');
  const [config,setConfig]=useState<Status|null>(null);
  const [tab,setTab]=useState<Tab>('tasks'),[filter,setFilter]=useState<'all'|'pending'|'ongoing'>('all');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[toast,setToast]=useState('');
  const [selected,setSelected]=useState<Task|null>(null),[confirm,setConfirm]=useState<'APPROVED'|'REJECTED'|'DONE'|null>(null);
- const [issued,setIssued]=useState<{memberId:string;token:string}|null>(null);
+ const [accounts,setAccounts]=useState<LoginProfile[]>([]),[resetting,setResetting]=useState<LoginProfile|null>(null),[resetValue,setResetValue]=useState('');
  const runId=useRef(0);
  const timer=useRef<number|undefined>(undefined);
  const notify=(s:string)=>{setToast(s);window.clearTimeout(timer.current);timer.current=window.setTimeout(()=>setToast(''),3600)};
@@ -73,27 +77,50 @@ function App(){
   const rid=++runId.current;if(show)setBusy(true);setError('');
   try{
    if(s.mode==='admin'){
-    const [list,status]=await Promise.all([api<Member[]>('/admin/growth-hub/members',s),api<Status>('/admin/growth-hub/status',s)]);
+    const [list,status,logins]=await Promise.all([api<Member[]>(adminBase(s)+'/members',s),api<Status>(adminBase(s)+'/status',s),api<LoginProfile[]>(adminBase(s)+'/accounts',s)]);
     const target=id||list.find(m=>m.id==='simone')?.id||list[0]?.id;
     if(!target)throw Error('Nessun profilo disponibile.');
-    const next=await api<Overview>('/admin/growth-hub/members/'+encodeURIComponent(target)+'/overview',s);
+    const next=await api<Overview>(adminBase(s)+'/members/'+encodeURIComponent(target)+'/overview',s);
     if(rid!==runId.current)return;
-    setMembers(list);setConfig(status);setProfile(target);setData(next);
+    setMembers(list);setAccounts(logins);setConfig(status);setProfile(target);setData(next);
    }else{
     const next=await api<Overview>('/growth-hub/me',s);
     if(rid!==runId.current)return;
     setProfile(next.member.id);setData(next);setMembers([]);setConfig(null);
    }
-   setSession(s);setToken('');setUser('');setPassword('');
+   setSession(s);setUser('');setPassword('');setPasswordAgain('');
   }catch(e){if(rid===runId.current)setError(e instanceof Error?e.message:'Errore imprevisto')}
   finally{if(rid===runId.current)setBusy(false)}
  }
- async function login(e:React.FormEvent){e.preventDefault();setError('');
-  try{const s:Session=mode==='member'?{mode:'member',header:token.trim()}:{mode:'admin',header:'Basic '+btoa(String.fromCharCode(...new TextEncoder().encode(user+':'+password)))};
-   await load(s);
-  }catch{setError('Credenziali non valide.')}
+ async function login(e:React.FormEvent){e.preventDefault();setError('');setBusy(true);
+  try{
+   if(legacy){
+    await load({mode:'admin',legacy:true,header:'Basic '+btoa(String.fromCharCode(...new TextEncoder().encode(user+':'+password)))});
+    setTab('settings');
+   }else{
+    setTab('tasks');
+    const r=await api<LoginResult>('/growth-hub/session/login',{mode:'member',header:''},'POST',{username:user.trim().toLowerCase(),password});
+    setPassword('');setPasswordAgain('');
+    if(r.mustChangePassword){setInitial(r);return}
+    await load({mode:r.role,header:r.token});
+   }
+  }catch(e){setError(e instanceof Error?e.message:'Credenziali non valide.')}
+  finally{setBusy(false)}
  }
- function logout(){runId.current++;setSession(null);setData(null);setMembers([]);setConfig(null);setProfile('');setSelected(null);setIssued(null);setError('');setToast('');setBusy(false);setTab('tasks')}
+ async function changeInitial(e:React.FormEvent){e.preventDefault();if(!initial)return;
+  if(password!==passwordAgain||password.length<14||password.endsWith('123!')){setError('Usa almeno 14 caratteri, non il formato iniziale, e conferma la stessa password.');return}
+  setBusy(true);setError('');
+  try{
+   const r=await api<LoginResult>('/growth-hub/session/password',{mode:initial.role,header:initial.token},'POST',{password});
+   setInitial(null);setPassword('');setPasswordAgain('');await load({mode:r.role,header:r.token});
+  }catch(e){setError(e instanceof Error?e.message:'Cambio password non riuscito.')}
+  finally{setBusy(false)}
+ }
+ function logout(){
+  if(session&&!session.legacy)void api('/growth-hub/session/logout',session,'POST').catch(()=>{});
+  if(initial)void api('/growth-hub/session/logout',{mode:initial.role,header:initial.token},'POST').catch(()=>{});
+  runId.current++;setSession(null);setInitial(null);setData(null);setMembers([]);setAccounts([]);setConfig(null);setProfile('');setSelected(null);setResetting(null);setResetValue('');setPassword('');setPasswordAgain('');setUser('');setError('');setToast('');setBusy(false);setTab('tasks');setLegacy(false)
+ }
  async function decide(){
   if(!session||session.mode!=='member'||!selected||!confirm)return;
   setBusy(true);setError('');
@@ -106,20 +133,21 @@ function App(){
  }
  async function saveSchedule(e:React.FormEvent){e.preventDefault();if(!session||session.mode!=='admin'||!config)return;
   setBusy(true);setError('');
-  try{const updated=await api<Schedule>('/admin/growth-hub/schedule',session,'PUT',config.schedule);setConfig({...config,schedule:updated});notify('Pianificazione salvata.')}
+  try{const updated=await api<Schedule>(adminBase(session)+'/schedule',session,'PUT',config.schedule);setConfig({...config,schedule:updated});notify('Pianificazione salvata.')}
   catch(e){setError(e instanceof Error?e.message:'Errore');}finally{setBusy(false)}
  }
- async function issue(member:Member){if(!session||session.mode!=='admin')return;
-  if(member.active&&!window.confirm('Il vecchio codice di accesso non funzionerà più. Generarne uno nuovo?'))return;
-  setBusy(true);setError('');setIssued(null);
-  try{const r=await api<{memberId:string;token:string}>('/admin/growth-hub/members/'+encodeURIComponent(member.id)+'/rotate-token',session,'POST');setIssued(r);setMembers(x=>x.map(m=>m.id===member.id?{...m,active:true}:m));notify('Codice personale generato.')}
+ async function provision(e:React.FormEvent){e.preventDefault();if(!session||session.mode!=='admin'||!resetting)return;
+  if(resetting.configured&&!window.confirm('La sessione attuale sarà revocata. Impostare una nuova password iniziale?'))return;
+  setBusy(true);setError('');
+  try{await api(adminBase(session)+'/accounts/'+encodeURIComponent(resetting.username),session,'PUT',{password:resetValue});setResetting(null);setResetValue('');notify('Password iniziale impostata.');await load(session,profile,false)}
   catch(e){setError(e instanceof Error?e.message:'Errore')}finally{setBusy(false)}
  }
- async function revoke(member:Member){if(!session||session.mode!=='admin'||!window.confirm('Disattivare l’accesso di '+member.name+'?'))return;
-  setBusy(true);setError('');try{await api('/admin/growth-hub/members/'+encodeURIComponent(member.id)+'/revoke-token',session,'POST');setMembers(x=>x.map(m=>m.id===member.id?{...m,active:false}:m));setIssued(null);notify('Accesso disattivato.')}catch(e){setError(e instanceof Error?e.message:'Errore')}finally{setBusy(false)}
+ async function revoke(account:LoginProfile){if(!session||session.mode!=='admin'||!window.confirm('Disattivare l’accesso di '+account.username+'?'))return;
+  setBusy(true);setError('');try{await api(adminBase(session)+'/accounts/'+encodeURIComponent(account.username)+'/disable',session,'POST');setResetting(null);setResetValue('');notify('Accesso disattivato.');await load(session,profile,false)}catch(e){setError(e instanceof Error?e.message:'Errore')}finally{setBusy(false)}
  }
  const isAdmin=session?.mode==='admin';
- if(!session||!data)return <main className="login-page"><Brand/><div className="login-hero"><span className="eyebrow"><Icon name="spark" size={15}/> IL TUO TEAM, PIÙ FORTE</span><h1>Facciamo<br/>crescere il<br/><em>canale.</em></h1><p>Le opportunità giuste. Le azioni chiare. Tutti nella stessa direzione.</p></div><section className="login-box"><h2>Entra nel tuo spazio</h2><p className="muted">Accedi per vedere i tuoi report e le tue attività.</p><div className="seg"><button className={mode==='member'?'active':''} onClick={()=>{setMode('member');setError('')}}>Team</button><button className={mode==='admin'?'active':''} onClick={()=>{setMode('admin');setError('')}}>Admin</button></div><form onSubmit={login}>{mode==='member'?<label>Codice personale<input type="password" autoComplete="off" placeholder="Inserisci il codice ricevuto" value={token} onChange={e=>setToken(e.target.value)} required/></label>:<><label>Nome utente<input autoComplete="username" value={user} onChange={e=>setUser(e.target.value)} required/></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/></label></>}{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy?'Accesso in corso…':'Entra nel Growth Hub'} <Icon name="arrow"/></button></form><p className="footnote"><Icon name="lock" size={14}/> Accesso riservato ai membri del team.</p></section></main>;
+ if(initial)return <main className="login-page"><Brand/><div className="login-hero"><h1>Il tuo<br/><em>primo accesso.</em></h1><p>Scegli una nuova password personale prima di accedere ai dati del team.</p></div><section className="login-box"><h2>Cambia password</h2><form onSubmit={changeInitial}><label>Nuova password<input type="password" autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)} minLength={14} required/></label><label>Conferma password<input type="password" autoComplete="new-password" value={passwordAgain} onChange={e=>setPasswordAgain(e.target.value)} minLength={14} required/></label>{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy?'Salvataggio…':'Salva ed entra'}</button><button type="button" className="secondary full" onClick={logout}>Torna al login</button></form></section></main>;
+ if(!session||!data)return <main className="login-page"><Brand/><div className="login-hero"><span className="eyebrow"><Icon name="spark" size={15}/> IL TUO TEAM, PIÙ FORTE</span><h1>Facciamo<br/>crescere il<br/><em>canale.</em></h1><p>Le opportunità giuste. Le azioni chiare. Tutti nella stessa direzione.</p></div><section className="login-box"><h2>{legacy?'Configurazione iniziale':'Entra nel tuo spazio'}</h2><p className="muted">{legacy?'Usa le credenziali dell’amministratore esistente di Chewbecca Studio per configurare gli accessi.':'Accedi per vedere i tuoi report e le tue attività.'}</p><form onSubmit={login} style={{marginTop:20}}><label>Nome utente<input autoComplete="username" autoCapitalize="none" spellCheck={false} value={user} onChange={e=>setUser(e.target.value)} required/></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/></label>{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy?'Accesso in corso…':legacy?'Configura gli accessi':'Entra nel Growth Hub'} <Icon name="arrow"/></button></form><button className="text-button" onClick={()=>{setLegacy(!legacy);setError('');setUser('');setPassword('')}}>{legacy?'Torna al login':'Configurazione iniziale amministratore'}</button><p className="footnote"><Icon name="lock" size={14}/> Accesso riservato ai membri del team.</p></section></main>;
  const tasks=data.tasks;
  const pendingTasks=tasks.filter(pending),ongoingTasks=tasks.filter(ongoing),finished=tasks.filter(t=>!pending(t)&&!ongoing(t));
  const visible=filter==='pending'?pendingTasks:filter==='ongoing'?ongoingTasks:[...pendingTasks,...ongoingTasks];
@@ -139,7 +167,7 @@ function App(){
    </>}
    {tab==='reports'&&<><div className="section-title"><h2>Report settimanali</h2></div><p className="muted">Le metriche e gli approfondimenti per il tuo ruolo. I dati non disponibili sono indicati nel report.</p>{data.reports.length?data.reports.map(r=><ReportCard key={r.id} report={r}/>):<Empty icon="chart" title="Nessun report ancora" message="I report appariranno qui dopo la raccolta settimanale."/>}</>}
    {tab==='results'&&<><div className="section-title"><h2>Risultati</h2><small>{finished.length}</small></div><p className="muted">Qui trovi il riscontro delle attività effettuate e quelle che richiedono attenzione.</p>{finished.length?<div className="task-grid">{finished.map(t=><TaskCard key={t.id} t={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessun esito ancora" message="Dopo l’esecuzione, vedrai qui ogni risultato con la relativa spiegazione."/>}</>}
-   {tab==='settings'&&isAdmin&&config&&<><div className="section-title"><h2>Amministrazione</h2></div><section className="panel"><div className="panel-heading"><Icon name="settings"/><h3>Pianificazione</h3></div><p className="muted">Orari italiani. L’esecuzione avviene il giorno successivo al report; le approvazioni tardive passano alla finestra settimanale seguente.</p>{config.dryRun&&<div className="notice"><Icon name="warning" size={18}/> Modalità simulazione attiva: nessuna nuova modifica su YouTube.</div>}<form onSubmit={saveSchedule}><label>Giorno del report<select value={config.schedule.day} onChange={e=>setConfig({...config,schedule:{...config.schedule,day:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><div className="two"><label>Ora report<input type="time" required value={config.schedule.reportTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,reportTime:e.target.value}})}/></label><label>Ora esecuzione<input type="time" required value={config.schedule.executionTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,executionTime:e.target.value}})}/></label></div><label className="toggle"><div><strong>Automazione settimanale</strong><span>{config.schedule.enabled?'Attiva':'In pausa'}</span></div><input type="checkbox" checked={config.schedule.enabled} onChange={e=>setConfig({...config,schedule:{...config.schedule,enabled:e.target.checked}})}/></label><button className="primary full" disabled={busy}>Salva impostazioni</button></form></section><section className="panel"><div className="panel-heading"><Icon name="users"/><h3>Accessi del team</h3></div><p className="muted">Genera un codice personale e consegnalo in privato alla persona. Il codice non viene mostrato nuovamente.</p>{members.map(m=><div key={m.id} className="member-row"><div className="small-avatar">{nameInitials(m.name)}</div><div className="member-info"><strong>{m.name}</strong><small>{m.active?'Accesso attivo':'Non attivo'}</small><div className="member-actions"><button disabled={busy} onClick={()=>void issue(m)}>{m.active?'Rigenera codice':'Attiva accesso'}</button>{m.active&&<button disabled={busy} onClick={()=>void revoke(m)}>Disattiva</button>}</div></div></div>)}{issued&&<div className="code-box"><strong>Codice per {members.find(m=>m.id===issued.memberId)?.name}</strong><code>{issued.token}</code><button className="secondary full" onClick={()=>void navigator.clipboard.writeText(issued.token).then(()=>notify('Codice copiato.')).catch(()=>notify('Seleziona e copia il codice manualmente.'))}><Icon name="copy"/> Copia codice</button><button className="text-button" onClick={()=>setIssued(null)}>Nascondi</button></div>}</section></>}
+   {tab==='settings'&&isAdmin&&config&&<><div className="section-title"><h2>Amministrazione</h2></div><section className="panel"><div className="panel-heading"><Icon name="settings"/><h3>Pianificazione</h3></div><p className="muted">Orari italiani. L’esecuzione avviene il giorno successivo al report; le approvazioni tardive passano alla finestra settimanale seguente.</p>{config.dryRun&&<div className="notice"><Icon name="warning" size={18}/> Modalità simulazione attiva: nessuna nuova modifica su YouTube.</div>}<form onSubmit={saveSchedule}><label>Giorno del report<select value={config.schedule.day} onChange={e=>setConfig({...config,schedule:{...config.schedule,day:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><div className="two"><label>Ora report<input type="time" required value={config.schedule.reportTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,reportTime:e.target.value}})}/></label><label>Ora esecuzione<input type="time" required value={config.schedule.executionTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,executionTime:e.target.value}})}/></label></div><label className="toggle"><div><strong>Automazione settimanale</strong><span>{config.schedule.enabled?'Attiva':'In pausa'}</span></div><input type="checkbox" checked={config.schedule.enabled} onChange={e=>setConfig({...config,schedule:{...config.schedule,enabled:e.target.checked}})}/></label><button className="primary full" disabled={busy}>Salva impostazioni</button></form></section><section className="panel"><div className="panel-heading"><Icon name="users"/><h3>Accessi del team</h3></div><p className="muted">Imposta una password temporanea per ciascun account. Verrà cambiata obbligatoriamente al primo accesso.</p>{accounts.filter(a=>a.username!=='admin'||session.legacy).map(a=><div key={a.username} className="member-row"><div className="small-avatar">{nameInitials(members.find(m=>m.id===a.memberId)?.name||'Admin')}</div><div className="member-info"><strong>{members.find(m=>m.id===a.memberId)?.name||'Amministratore'}</strong><small>{a.username} · {a.configured?(a.mustChangePassword?'Primo accesso da completare':'Accesso configurato'):'Da configurare'}</small><div className="member-actions"><button disabled={busy} onClick={()=>{setResetting(a);setResetValue('')}}>{a.configured?'Reimposta password':'Imposta password'}</button>{a.configured&&a.username!=='admin'&&<button disabled={busy} onClick={()=>void revoke(a)}>Disattiva</button>}</div></div></div>)}{resetting&&<form className="code-box" onSubmit={provision}><strong>Password per {resetting.username}</strong><label>Password temporanea<input type="password" autoComplete="new-password" minLength={12} value={resetValue} onChange={e=>setResetValue(e.target.value)} required/></label><button className="primary full" disabled={busy}>Salva password</button><button className="text-button" type="button" onClick={()=>{setResetting(null);setResetValue('')}}>Annulla</button></form>}</section></>}
    <footer className="footer-note">CHEWBECCA STUDIO <span>·</span> Un passo alla volta, insieme.</footer>
   </main>
   <nav className="bottom" aria-label="Navigazione principale">{([{id:'tasks',icon:'home',label:'Attività'},{id:'reports',icon:'chart',label:'Report'},{id:'results',icon:'check',label:'Risultati'},...(isAdmin?[{id:'settings',icon:'settings',label:'Admin'}]:[])] as {id:Tab;icon:string;label:string}[]).map(t=><button key={t.id} aria-current={tab===t.id?'page':undefined} className={tab===t.id?'active':''} onClick={()=>{setTab(t.id);setSelected(null);setConfirm(null);setError('')}}><Icon name={t.icon}/><span>{t.label}</span>{t.id==='results'&&attention>0&&<b className="dot"/>}</button>)}</nav>

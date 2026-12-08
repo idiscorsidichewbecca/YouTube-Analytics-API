@@ -16,19 +16,19 @@ public class GrowthHubTeamController {
 
     @GetMapping("/me")
     public ResponseEntity<?> me(@RequestHeader(value="X-Growth-Token",required=false) String token) {
-        var member=store.authenticate(token);
+        var member=store.sessionMember(token);
         return response(store.overview(member.id()));
     }
     @GetMapping("/weeks/{weekId}/tasks")
     public ResponseEntity<?> tasks(@RequestHeader(value="X-Growth-Token",required=false) String token,@PathVariable String weekId) {
-        var member=store.authenticate(token);
+        var member=store.sessionMember(token);
         var week=store.week(weekId);
         return response(Map.of("week",week,"tasks",store.tasks(member.id(),weekId)));
     }
     @PostMapping("/tasks/{id}/decision")
     public ResponseEntity<?> decide(@RequestHeader(value="X-Growth-Token",required=false) String token,
                                      @PathVariable String id,@RequestBody Decision request) {
-        var member=store.authenticate(token);
+        var member=store.sessionMember(token);
         return response(store.decide(member,id,request.revision(),request.decision()));
     }
     private static ResponseEntity<?> response(Object body) {

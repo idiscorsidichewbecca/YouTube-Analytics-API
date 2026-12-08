@@ -11,6 +11,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Component;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -32,6 +33,7 @@ public class GrowthHubStore {
     private final ObjectMapper json;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
+    private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder(12);
     private final AtomicBoolean queueChanged=new AtomicBoolean(true);
     private static final int MAX_PROPOSALS=10;
 
@@ -119,6 +121,122 @@ public class GrowthHubStore {
         if (rows.size()!=1) throw new ResponseStatusException(UNAUTHORIZED,"Accesso non valido");
         return rows.getFirst();
     }
+    public record LoginSession(String token,String role,String username,boolean mustChangePassword,OffsetDateTime expiresAt) {}
+    public record LoginProfile(String username,String memberId,boolean configured,boolean mustChangePassword) {}
+    private record Account(String username,String memberId,String passwordHash,boolean mustChange,
+                           boolean active,int failedAttempts,OffsetDateTime lockedUntil) {}
+
+    private static Account account(java.sql.ResultSet r,int i) throws java.sql.SQLException {
+        return new Account(r.getString("username"),r.getString("member_id"),r.getString("password_hash"),
+                r.getBoolean("must_change"),r.getBoolean("active"),r.getInt("failed_attempts"),
+                r.getObject("locked_until",OffsetDateTime.class));
+    }
+    private static boolean validPassword(String password,int min) {
+        return password!=null&&password.length()>=min&&password.length()<=72
+                &&password.getBytes(StandardCharsets.UTF_8).length<=72;
+    }
+    private static ResponseStatusException invalidLogin() {
+        return new ResponseStatusException(UNAUTHORIZED,"Credenziali non valide o accesso temporaneamente bloccato");
+    }
+    private String sessionToken() {
+        byte[] bytes=new byte[32];random.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+    private LoginSession issueSession(Account a,boolean changeRequired) {
+        String token=sessionToken();
+        OffsetDateTime expires=changeRequired?now().plusMinutes(10):now().plusHours(8);
+        db.update("update gh_login set session_hash=?,session_expires_at=?,failed_attempts=0,locked_until=null where username=?",
+                digest(token),expires,a.username());
+        return new LoginSession(token,a.memberId()==null?"admin":"member",a.username(),changeRequired,expires);
+    }
+    /** Serialize the small team login workload, limiting concurrent BCrypt CPU cost. */
+    public synchronized LoginSession login(String username,String password) {
+        if(username==null||username.length()>64||!validPassword(password,1))throw invalidLogin();
+        String key=username.strip().toLowerCase(Locale.ROOT);
+        if(!key.matches("[a-z0-9._-]{1,64}"))throw invalidLogin();
+        var result=tx.execute(t->{
+            var rows=db.query("""
+                    select l.*,coalesce(m.active,true) as active from gh_login l
+                    left join gh_member m on m.id=l.member_id where l.username=? for update of l
+                    """,GrowthHubStore::account,key);
+            if(rows.isEmpty())return null;
+            var a=rows.getFirst();var time=now();
+            if(!a.active()||a.passwordHash()==null||(a.lockedUntil()!=null&&a.lockedUntil().isAfter(time)))return null;
+            if(!passwords.matches(password,a.passwordHash())) {
+                int failures=a.lockedUntil()!=null?1:a.failedAttempts()+1;
+                db.update("update gh_login set failed_attempts=?,locked_until=? where username=?",
+                        failures,failures>=5?time.plusMinutes(15):null,key);
+                return null;
+            }
+            return issueSession(a,a.mustChange());
+        });
+        if(result==null)throw invalidLogin();
+        return result;
+    }
+    private Account sessionAccount(String token,boolean allowInitial,boolean lock) {
+        if(token==null||!token.matches("[A-Za-z0-9_-]{43}"))throw invalidLogin();
+        var sql="""
+                select l.*,coalesce(m.active,true) as active from gh_login l
+                left join gh_member m on m.id=l.member_id where l.session_hash=? and l.session_expires_at>?
+                """;
+        var rows=db.query(sql+(lock?" for update of l":""),GrowthHubStore::account,digest(token),now());
+        if(rows.size()!=1)throw invalidLogin();
+        var a=rows.getFirst();
+        if(!a.active()||a.passwordHash()==null)throw invalidLogin();
+        if(a.mustChange()&&!allowInitial)throw new ResponseStatusException(FORBIDDEN,"Cambia la password iniziale");
+        return a;
+    }
+    public Member sessionMember(String token) {
+        var a=sessionAccount(token,false,false);
+        if(a.memberId()==null)throw new ResponseStatusException(FORBIDDEN,"Accesso riservato al responsabile");
+        return member(a.memberId());
+    }
+    public void requireHubAdmin(String token) {
+        if(sessionAccount(token,false,false).memberId()!=null)throw new ResponseStatusException(FORBIDDEN,"Solo admin");
+    }
+    public synchronized LoginSession changeInitialPassword(String token,String password) {
+        if(!validPassword(password,14)||password.endsWith("123!"))
+            throw new ResponseStatusException(BAD_REQUEST,"Scegli una nuova password di almeno 14 caratteri, diversa dal formato iniziale");
+        return tx.execute(t->{
+            var a=sessionAccount(token,true,true);
+            if(!a.mustChange()||passwords.matches(password,a.passwordHash()))
+                throw new ResponseStatusException(BAD_REQUEST,"Password nuova richiesta");
+            db.update("update gh_login set password_hash=?,must_change=false where username=?",passwords.encode(password),a.username());
+            return issueSession(a,false);
+        });
+    }
+    public void logoutSession(String token) {
+        if(token!=null&&token.matches("[A-Za-z0-9_-]{43}"))
+            db.update("update gh_login set session_hash=null,session_expires_at=null where session_hash=?",digest(token));
+    }
+    public List<LoginProfile> loginProfiles() {
+        return db.query("select username,member_id,password_hash is not null as configured,must_change from gh_login order by username",
+                (r,i)->new LoginProfile(r.getString("username"),r.getString("member_id"),r.getBoolean("configured"),r.getBoolean("must_change")));
+    }
+    /** Called only by authenticated provisioning controllers; initial passwords are never returned or logged. */
+    public synchronized void provisionLogin(String username,String password,boolean allowAdmin) {
+        if(username==null||!username.matches("[a-z0-9._-]{1,64}")||!validPassword(password,12))
+            throw new ResponseStatusException(BAD_REQUEST,"Username o password iniziale non validi");
+        if("admin".equals(username)&&!allowAdmin)throw new ResponseStatusException(FORBIDDEN,"Usa la configurazione amministrativa iniziale");
+        tx.executeWithoutResult(t->{
+            var rows=db.query("select username,member_id,password_hash is not null as configured,must_change from gh_login where username=? for update",
+                    (r,i)->new LoginProfile(r.getString("username"),r.getString("member_id"),r.getBoolean("configured"),r.getBoolean("must_change")),username);
+            var account=one(rows,"Profilo non trovato");
+            db.update("update gh_login set password_hash=?,must_change=true,session_hash=null,session_expires_at=null,failed_attempts=0,locked_until=null where username=?",
+                    passwords.encode(password),username);
+            if(account.memberId()!=null)db.update("update gh_member set active=true,token_hash=null where id=?",account.memberId());
+        });
+    }
+    public void disableLogin(String username) {
+        if("admin".equals(username))throw new ResponseStatusException(FORBIDDEN,"L’admin non può essere disattivato qui");
+        tx.executeWithoutResult(t->{
+            var rows=db.query("select member_id from gh_login where username=? for update",(r,i)->r.getString(1),username);
+            String memberId=one(rows,"Profilo non trovato");
+            db.update("update gh_login set password_hash=null,must_change=true,session_hash=null,session_expires_at=null,failed_attempts=0,locked_until=null where username=?",username);
+            db.update("update gh_member set active=false,token_hash=null where id=?",memberId);
+        });
+    }
+
     public Map<String,Object> rotateToken(String id) {
         byte[] bytes=new byte[32];random.nextBytes(bytes);
         String token=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);

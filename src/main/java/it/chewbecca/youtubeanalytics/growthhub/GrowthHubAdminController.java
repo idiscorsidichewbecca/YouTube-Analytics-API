@@ -40,13 +40,16 @@ public class GrowthHubAdminController {
                                        @RequestBody GrowthHubStore.Schedule schedule) {
         mutate(auth,header);return response(coordinator.updateSchedule(schedule));
     }
-    @PostMapping("/members/{id}/rotate-token")
-    public ResponseEntity<?> rotate(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String id) {
-        mutate(auth,header);return response(store.rotateToken(id));
+    @GetMapping("/accounts")
+    public ResponseEntity<?> accounts(Authentication auth) { admin(auth);return response(store.loginProfiles()); }
+    @PutMapping("/accounts/{username}")
+    public ResponseEntity<?> provision(Authentication auth,@RequestHeader("X-Growth-Admin") String header,
+                                       @PathVariable String username,@RequestBody GrowthHubLoginController.Password request) {
+        mutate(auth,header);store.provisionLogin(username,request.password(),true);return response(Map.of("status","OK"));
     }
-    @PostMapping("/members/{id}/revoke-token")
-    public ResponseEntity<?> revoke(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String id) {
-        mutate(auth,header);store.revokeToken(id);return response(Map.of("memberId",id,"status","REVOKED"));
+    @PostMapping("/accounts/{username}/disable")
+    public ResponseEntity<?> disable(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String username) {
+        mutate(auth,header);store.disableLogin(username);return response(Map.of("status","OK"));
     }
     private static ResponseEntity<?> response(Object body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);

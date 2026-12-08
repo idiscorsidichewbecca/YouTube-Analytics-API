@@ -14,7 +14,7 @@ Default admin schedule: Sunday 15:00, next day 07:00, Europe/Rome. Initially dis
 
 ## Frontend REST contract
 
-React + TypeScript + Vite dashboard: open `/hub/`. The build is embedded in the existing Spring Boot jar and requires no separate Render service. Credentials are held in page memory only, not browser storage. The admin switches profiles in read-only mode; the individual access code is required to approve proposals.
+React + TypeScript + Vite dashboard: open `/hub/`. The build is embedded in the existing Spring Boot jar and requires no separate Render service. Session tokens are held in page memory only, not browser storage. The admin switches profiles in read-only mode; an individual username/password-backed session is required to approve proposals.
 
 | Method | Path | Authorization |
 |---|---|---|
@@ -25,10 +25,14 @@ React + TypeScript + Vite dashboard: open `/hub/`. The build is embedded in the 
 | GET | /admin/growth-hub/members | existing admin |
 | GET | /admin/growth-hub/members/{id}/overview | existing admin, read-only |
 | PUT | /admin/growth-hub/schedule | existing admin + X-Growth-Admin: true |
-| POST | /admin/growth-hub/members/{id}/rotate-token | existing admin + X-Growth-Admin: true |
-| POST | /admin/growth-hub/members/{id}/revoke-token | existing admin + X-Growth-Admin: true |
+| POST | /growth-hub/session/login | username and password |
+| POST | /growth-hub/session/password | limited first-login token |
+| POST | /growth-hub/session/logout | session token |
+| GET / PUT | /growth-hub/admin/accounts[/username] | Hub admin session |
+| POST | /growth-hub/admin/accounts/{username}/disable | Hub admin session |
+| GET / PUT | /admin/growth-hub/accounts[/username] | existing admin, X-Growth-Admin: true for writes |
 
-A new member token is returned once and stored only as a SHA-256 digest; rotate it if lost. Members are inactive until provisioned. The frontend must use HTTPS, avoid putting tokens in URLs or local logs and render all text as text, not untrusted HTML. Add a dedicated auth/session and CORS policy if hosting the frontend on a different origin.
+Apply V3__individual_login.sql to the separate Neon database. Account identities are pre-seeded without passwords. To configure credentials, use the initial administrator setup link on the login screen and authenticate with the existing Chewbecca Studio administrator. The Hub admin is a separate account, with no authority over the existing MCP or global admin APIs. Temporary passwords are BCrypt-hashed, first login requires rotation, five failed attempts lock that account for 15 minutes, limited first-login tokens expire in 10 minutes, normal sessions in eight hours. Only session digests are stored. No credential material is committed. A new login revokes the previous session. The Hub admin can manage team passwords but cannot reset its own account; the original administrator can reset it through initial setup. Use HTTPS and do not share passwords in group chats.
 
 Schedule body: {"day":7,"reportTime":"15:00","executionTime":"07:00","enabled":true,"revision":1}. Only admin can change it, optimistic revision required.
 
