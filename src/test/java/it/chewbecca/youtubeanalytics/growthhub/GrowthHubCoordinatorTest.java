@@ -28,6 +28,14 @@ class GrowthHubCoordinatorTest {
         assertThat(GrowthHubCoordinator.nextExecution(OffsetDateTime.parse("2026-12-13T23:00:00+01:00"),schedule))
                 .isEqualTo(OffsetDateTime.parse("2026-12-14T07:00:00+01:00"));
     }
+    @Test void wednesdayReportRunsFollowingMondayAtNineteen() {
+        var schedule=new Schedule(3,LocalTime.of(17,0),LocalTime.of(19,0),true,1);
+        var key=LocalDate.of(2026,12,7);
+        assertThat(GrowthHubCoordinator.scheduledAt(key,schedule)).isEqualTo(OffsetDateTime.parse("2026-12-09T17:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.executionAt(key,schedule)).isEqualTo(OffsetDateTime.parse("2026-12-14T19:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.nextExecution(OffsetDateTime.parse("2026-12-14T19:01:00+01:00"),schedule))
+            .isEqualTo(OffsetDateTime.parse("2026-12-21T19:00:00+01:00"));
+    }
     @Test void summerScheduleUsesDaylightSaving() {
         var schedule = new Schedule(7, LocalTime.of(15,0), LocalTime.of(7,0), true,1);
         var key = GrowthHubCoordinator.weekKey(LocalDate.of(2027,7,4));
