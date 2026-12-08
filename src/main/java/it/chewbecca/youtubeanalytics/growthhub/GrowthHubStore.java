@@ -407,7 +407,7 @@ public class GrowthHubStore {
         return count!=null&&count>0;
     }
 
-    private Task insertTask(Week week,String member,TaskInput input) {
+    private Task insertTask(Week week,String member,TaskInput input,String durable) {
         String id=uuid();
         var time=now();
         db.update("""
@@ -416,10 +416,10 @@ public class GrowthHubStore {
                 """,week.id(),member,digest(input.key()),time);
         db.update("""
                 insert into gh_task(id,week_id,member_id,kind,target_id,dedupe_key,title,reason,before_text,after_text,
-                source_id,source_revision,source_choice,status,created_at,expires_at)
-                values(?,?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?,?)
+                source_id,source_revision,source_choice,status,created_at,expires_at,durable_payload)
+                values(?,?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?)
                 """,id,week.id(),member,input.kind(),input.targetId(),input.key(),input.title(),input.reason(),input.beforeText(),
-                input.afterText(),input.sourceId(),input.sourceRevision(),input.sourceChoice(),time,time.plusDays(15));
+                input.afterText(),input.sourceId(),input.sourceRevision(),input.sourceChoice(),time,time.plusDays(15),durable);
         return findTask(id);
     }
 
@@ -441,9 +441,7 @@ public class GrowthHubStore {
             lockMember(member);
             assertCanStage(locked,member,input.key());
             if(unchangedExpired(member,input))throw new ResponseStatusException(CONFLICT,"Proposta scaduta identica: serve una nuova valutazione basata sui dati attuali");
-            var task=insertTask(locked,member,input);
-            if(durable!=null)db.update("update gh_task set durable_payload=? where id=?",durable,task.id());
-            return task;
+            return insertTask(locked,member,input,durable);
         });
     }
     /** Read only an execution-claimed revision; never expose payloads through team APIs. */
