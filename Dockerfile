@@ -1,3 +1,10 @@
+FROM node:22-bookworm-slim AS ui-build
+WORKDIR /ui
+COPY growth-hub-ui/package.json ./
+RUN npm install --no-audit --no-fund
+COPY growth-hub-ui/ ./
+RUN npm run build
+
 FROM maven:3.9-eclipse-temurin-21 AS build
 
 WORKDIR /app
@@ -7,6 +14,7 @@ COPY pom.xml .
 RUN mvn -B -DskipTests dependency:go-offline
 
 COPY src ./src
+COPY --from=ui-build /ui/dist/ ./src/main/resources/static/hub/
 
 # Gate deploys on the persistent caption cache and client regression tests.
 RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubCoordinatorTest,GrowthHubTaskFeedbackTest
