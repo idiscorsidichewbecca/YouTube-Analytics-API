@@ -338,10 +338,7 @@ public class GrowthHubStore {
         tx.executeWithoutResult(t->{
             db.update("insert into gh_report(id,week_id,member_id,status,title,summary,evidence_json) values(?,?,?,?,?,?,?) on conflict(week_id,member_id) do nothing",
                     uuid(),week.id(),member,status,title,summary,serialized);
-            lockMember(member);
-            for(var item:tasks.stream().limit(MAX_PROPOSALS).toList()) {
-                if(canPropose(week,member,item.key())&&!unchangedExpired(member,item)) insertTask(week,member,item);
-            }
+
         });
     }
 
@@ -350,7 +347,7 @@ public class GrowthHubStore {
                 this::report,memberId,now());
     }
     public List<Task> tasks(String memberId,String weekId) {
-        return db.query("select t.* from gh_task t join gh_week w on w.id=t.week_id where t.member_id=? and t.week_id=? and w.expires_at>? and t.status<>'REJECTED' order by t.created_at,t.id limit 50",
+        return db.query("select t.* from gh_task t join gh_week w on w.id=t.week_id where t.member_id=? and t.week_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind<>'MANUAL' order by t.created_at,t.id limit 50",
                 GrowthHubStore::task,memberId,weekId,now());
     }
 
@@ -359,7 +356,7 @@ public class GrowthHubStore {
         var member=member(memberId);
         var tasks=db.query("""
                 select t.* from gh_task t join gh_week w on w.id=t.week_id
-                where t.member_id=? and w.expires_at>? and t.status<>'REJECTED'
+                where t.member_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind<>'MANUAL'
                 order by t.created_at desc,t.id limit 100
                 """,GrowthHubStore::task,memberId,now());
         return new Overview(member,reports(memberId),tasks,activeCount(memberId),MAX_PROPOSALS);
@@ -368,7 +365,7 @@ public class GrowthHubStore {
     private int activeCount(String member) {
         Integer count=db.queryForObject("""
                 select count(*) from gh_task t join gh_week w on w.id=t.week_id
-                where t.member_id=? and w.expires_at>? and (
+                where t.member_id=? and w.expires_at>? and t.kind<>'MANUAL' and (
                     (t.status='PENDING' and t.expires_at>?) or t.status='EXECUTING'
                     or (t.status='APPROVED' and ((t.kind='MANUAL' and t.expires_at>?)
                          or (t.kind<>'MANUAL' and t.execution_due_at>?))))
@@ -426,6 +423,8 @@ public class GrowthHubStore {
     }
 
     public Task stage(Week week,String member,TaskInput input) {
+        if(!Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION","COMMENT_REPLY").contains(input.kind())||input.beforeText()==null||input.afterText()==null||input.afterText().isBlank()||input.beforeText().equals(input.afterText()))
+            throw new ResponseStatusException(BAD_REQUEST,"Serve una modifica automatica concreta con prima e dopo differenti");
         return tx.execute(s->{
             var locked=one(db.query("select * from gh_week where id=? for update",GrowthHubStore::week,week.id()),"Settimana non trovata");
             if(!List.of("READY","PARTIAL").contains(locked.status())||!now().isBefore(locked.executeAt()))
@@ -455,6 +454,7 @@ public class GrowthHubStore {
             if(!List.of("READY","PARTIAL").contains(week.status()))
                 throw new ResponseStatusException(CONFLICT,"Report non disponibile");
             boolean manual="MANUAL".equals(task.kind());
+            if(manual)throw new ResponseStatusException(CONFLICT,"Le attività manuali non sono più approvabili nel Growth Hub");
             var time=now();
             if(("PENDING".equals(task.status())||manual)&&!time.isBefore(task.expiresAt()))
                 throw new ResponseStatusException(CONFLICT,"Proposta scaduta: attendi una nuova valutazione");
