@@ -77,17 +77,16 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"recentOptimizations",()->edits.reviewRecent(1,5,false));
                     }
                     case "filippo" -> {
-                        title="Copertine e Shorts";
-                        summary="Ricevi segnalazioni sulle copertine meritevoli di verifica. Nessuna immagine viene generata, caricata o archiviata dal Growth Hub.";
+                        title="Copertine da migliorare";
+                        summary="Miniature dei video lunghi da migliorare sulla base di impressioni e percentuale di clic. I dati insufficienti non giustificano una sostituzione.";
                         capture(evidence,"thumbnailCandidates",()->{
                             var audit=audit(shared,day);
                             var candidates=audit.videos().stream().filter(r->r.priorityScore()>0&&r.peerCount()>=3
                                     &&r.firstWeekImpressions()!=null&&r.firstWeekImpressions()>=500
                                     &&r.firstWeekCtr()!=null&&r.benchmarkCtrMedian()!=null
                                     &&r.firstWeekCtr()<r.benchmarkCtrMedian()*.8).limit(5).toList();
-                            return Map.of("candidates",candidates,"auditCoverage",audit.total(),"note","Soglia di approfondimento, non prova che la copertina sia la causa.");
+                            return Map.of("candidates",candidates,"observations",audit.videos().stream().filter(r->r.firstWeekImpressions()!=null&&r.firstWeekCtr()!=null).filter(r->candidates.stream().noneMatch(c->c.video().videoId().equals(r.video().videoId()))).limit(5).toList(),"auditCoverage",audit.total(),"note","Confronto con video simili alla stessa età. Un CTR basso può dipendere anche da titolo e pubblico.");
                         });
-                        capture(evidence,"shorts",()->growth.rank("SUBSCRIBERS","SHORT",from,day,8));
                     }
                     case "pietro" -> {
                         title="Quando pubblicare le storie";
