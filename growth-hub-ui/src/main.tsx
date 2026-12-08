@@ -277,7 +277,8 @@ type CoverEvidence={status?:string;candidates?:CoverRow[];observations?:CoverRow
 function CoverAdvisor({report}:{report?:Report}){
  const evidence=report?.evidence?.thumbnailCandidates as CoverEvidence|undefined;
  const groups=evidence?.groups||[{cohort:'RECENT',items:[...(evidence?.candidates||[]),...(evidence?.observations||[])]}];
- const count=groups.reduce((sum,g)=>sum+g.items.length,0);
+ const count=groups.reduce((sum,g)=>sum+g.items.filter(r=>Boolean(r.recommendation)).length,0);
+ const hasRows=groups.some(g=>g.items.length>0);
  const num=(n:number|null|undefined)=>typeof n==='number'?new Intl.NumberFormat('it-IT').format(n):'—';
  const ctr=(n:number|null|undefined)=>typeof n==='number'?new Intl.NumberFormat('it-IT',{style:'percent',maximumFractionDigits:2}).format(n):'—';
  const labels:Record<string,string>={OPTIMIZE:'Copertina da migliorare',TEST:'Prova una nuova variante',NEW_REVIEW:'Controllo dei nuovi video',RELAUNCH_REVIEW:'Occasione di rilancio'};
@@ -288,16 +289,16 @@ function CoverAdvisor({report}:{report?:Report}){
   const valid=typeof id==='string'&&/^[A-Za-z0-9_-]{11}$/.test(id);
   const delta=typeof r.recentViews==='number'&&typeof r.previousViews==='number'&&r.previousViews>0?(r.recentViews/r.previousViews-1)*100:null;
   return <article className="panel cover-card">{valid&&<img className="cover-preview" src={'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg'} alt={'Copertina attuale: '+title} loading="lazy"/>}
-  <h3>{title}</h3><span className={'pill '+(r.recommendationType==='OPTIMIZE'?'warn':'neutral')}>{labels[r.recommendationType||'']||'Variante da valutare'}</span>
+  <h3>{title}</h3><span className={'pill '+(r.recommendationType==='OPTIMIZE'?'warn':'neutral')}>{labels[r.recommendationType||'']||'In attesa di analisi AI'}</span>
   <div className="cover-metrics"><div><small>Visualizzazioni recenti</small><strong>{num(r.recentViews)}</strong><small>{delta===null?'Confronto non disponibile':(delta>0?'+':'')+fmt(delta)+'% vs settimana prima'}</small></div><div><small>Impressioni recenti</small><strong>{num(r.impressions)}</strong><small>volte mostrata</small></div><div><small>Percentuale di clic</small><strong>{ctr(r.ctr)}</strong><small>{r.ctrAvailability==='AVAILABLE'?'Dati disponibili':r.ctrAvailability==='PARTIAL'?'Dati parziali':'Non disponibile'}</small></div></div>
   {r.firstWeekImpressions!=null&&<small>Prima settimana: {num(r.firstWeekImpressions)} impressioni · CTR {ctr(r.firstWeekCtr)}</small>}
   <h4>Perché intervenire</h4><p>{r.reason||'Opportunità editoriale da verificare: non abbiamo dati sufficienti per attribuire il risultato alla miniatura.'}</p>
-  <h4>Idea per la copertina</h4><p>{r.recommendation||'Prepara una variante centrata sul soggetto del titolo, con un solo elemento dominante e una promessa leggibile da smartphone. Confrontala con la miniatura attuale prima di sostituirla.'}</p>
+  {r.recommendation&&<><h4>Idea per la copertina</h4><p>{r.recommendation}</p></>}
   {valid&&<a className="cover-video-link" href={'https://www.youtube.com/watch?v='+id} target="_blank" rel="noopener noreferrer">Apri il video <Icon name="arrow" size={18}/></a>}</article>
  }
  return <section className="cover-advisor"><div className="hero-card"><h2>Copertine</h2><div className="hero-caption"><span>{count} idee editoriali</span><span>{typeof evidence?.auditCoverage==='number'?evidence.auditCoverage+' video esaminati':'Dati parziali'}</span></div></div>
  {groups.filter(g=>g.items.length>0).map(g=><section key={g.cohort}><div className="section-title"><h2>{titles[g.cohort]||'Video'}</h2></div><div className="cover-list">{g.items.map((r,i)=><Cover key={r.video?.videoId||r.videoId||i} item={r}/>)}</div></section>)}
- {count===0&&<Empty icon="film" title="Nessuna opportunità ancora disponibile" message="La raccolta non ha restituito candidati utilizzabili."/>}
+ {!hasRows&&<Empty icon="film" title="In attesa della prossima analisi" message="Le idee per le copertine compariranno dopo la raccolta ChatGPT."/>}
  <div className="notice"><Icon name="chart" size={18}/><span>Le idee sono suggerimenti editoriali. Se mancano dati sul CTR, una variante è un test, non una diagnosi. Nessuna miniatura viene cambiata dall'app.</span></div></section>
 }
 function StoryTiming({report}:{report?:Report}){
