@@ -98,6 +98,7 @@ function App(){
     await load({mode:'admin',legacy:true,header:'Basic '+btoa(String.fromCharCode(...new TextEncoder().encode(user+':'+password)))});
     setTab('settings');
    }else{
+    setTab('tasks');
     const r=await api<LoginResult>('/growth-hub/session/login',{mode:'member',header:''},'POST',{username:user.trim().toLowerCase(),password});
     setPassword('');setPasswordAgain('');
     if(r.mustChangePassword){setInitial(r);return}
