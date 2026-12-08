@@ -67,7 +67,7 @@ public class GrowthHubCoordinator {
         return key.plusDays(s.day()-1L).atTime(s.reportTime()).atZone(ROME).toOffsetDateTime();
     }
     static OffsetDateTime executionAt(LocalDate key,Schedule s) {
-        return key.plusDays(s.day()).atTime(s.executionTime()).atZone(ROME).toOffsetDateTime();
+        return key.plusDays(s.day()-1L).with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atTime(s.executionTime()).atZone(ROME).toOffsetDateTime();
     }
 
     static OffsetDateTime nextExecution(OffsetDateTime after,Schedule s) {
