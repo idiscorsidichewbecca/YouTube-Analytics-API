@@ -176,7 +176,7 @@ public class GrowthHubStore {
                     uuid(),week.id(),member,status,title,summary,serialized);
             lockMember(member);
             for(var item:tasks.stream().limit(MAX_PROPOSALS).toList()) {
-                if(canPropose(week,member,item.key())) insertTask(week,member,item);
+                if(canPropose(week,member,item.key())&&!unchangedExpired(member,item)) insertTask(week,member,item);
             }
         });
     }
@@ -224,7 +224,7 @@ public class GrowthHubStore {
         Integer active=db.queryForObject("""
                 select count(*) from gh_task t join gh_week w on w.id=t.week_id
                 where t.member_id=? and t.dedupe_key=? and w.expires_at>? and (
-                    (t.status='PENDING' and t.expires_at>?) or t.status='EXECUTING'
+                    t.status='UNKNOWN' or (t.status='PENDING' and t.expires_at>?) or t.status='EXECUTING'
                     or (t.status='APPROVED' and ((t.kind='MANUAL' and t.expires_at>?)
                         or (t.kind<>'MANUAL' and t.execution_due_at>?))))
                 """,Integer.class,member,key,now(),now(),now(),now().minusHours(24));
@@ -234,6 +234,15 @@ public class GrowthHubStore {
     public void assertCanStage(Week week,String member,String key) {
         if(!canPropose(week,member,key))
             throw new ResponseStatusException(CONFLICT,"Limite di 10 proposte o intervento già presente/scartato di recente");
+    }
+
+    private boolean unchangedExpired(String member,TaskInput input) {
+        Integer count=db.queryForObject("""
+                select count(*) from gh_task t join gh_week w on w.id=t.week_id
+                where t.member_id=? and t.dedupe_key=? and t.status='EXPIRED' and w.expires_at>?
+                and t.reason=? and coalesce(t.before_text,'')=coalesce(?, '') and coalesce(t.after_text,'')=coalesce(?, '')
+                """,Integer.class,member,input.key(),now(),input.reason(),input.beforeText(),input.afterText());
+        return count!=null&&count>0;
     }
 
     private Task insertTask(Week week,String member,TaskInput input) {
@@ -259,6 +268,7 @@ public class GrowthHubStore {
                 throw new ResponseStatusException(CONFLICT,"Finestra nuove proposte chiusa");
             lockMember(member);
             assertCanStage(locked,member,input.key());
+            if(unchangedExpired(member,input))throw new ResponseStatusException(CONFLICT,"Proposta scaduta identica: serve una nuova valutazione basata sui dati attuali");
             return insertTask(locked,member,input);
         });
     }
