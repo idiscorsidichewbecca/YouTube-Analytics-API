@@ -93,13 +93,13 @@ public class ChannelGrowthService {
 
     public Object rank(String metric, String format, LocalDate from, LocalDate to, int n) {
         limit(n);
-        if (!Set.of("REVENUE", "SUBSCRIBERS", "CONVERSION").contains(metric))
+        if (!Set.of("REVENUE", "RPM", "SUBSCRIBERS", "CONVERSION").contains(metric))
             throw new IllegalArgumentException("Metrica non valida");
         var p = period(from, to);
         var videos = videos(format, p.to());
         var ids = videos.stream().map(VideoMetadata::videoId).toList();
         var performance = analytics.getAllVideoPerformance(ids, p.from(), p.to());
-        var monetary = metric.equals("REVENUE") ? analytics.getAllVideoRevenue(ids, p.from(), p.to(), "EUR")
+        var monetary = Set.of("REVENUE", "RPM").contains(metric) ? analytics.getAllVideoRevenue(ids, p.from(), p.to(), "EUR")
                 : Map.<String, YouTubeAnalyticsClient.RevenueMetrics>of();
         List<RankRow> rows = new ArrayList<>();
         for (var v : videos) {
@@ -114,17 +114,20 @@ public class ChannelGrowthService {
             Double rpm = euros != null && denominator > 0 ? euros * 1000 / denominator : null;
             Double score = switch (metric) {
                 case "REVENUE" -> euros;
+                case "RPM" -> denominator >= 100 ? rpm : null;
                 case "CONVERSION" -> conversion;
                 default -> (double) m.subscribersGained();
             };
             if (score != null) rows.add(new RankRow(v.videoId(), v.title(), kind, m.views(), m.engagedViews(),
-                    m.subscribersGained(), m.subscribersLost(), conversion, euros, rpm, score));
+                    m.subscribersGained(), m.subscribersLost(), conversion, euros, rpm,
+                    revenue != null && revenue.monetizedPlaybacks() > 0 ? revenue.playbackBasedCpm() : null,
+                    revenue != null && revenue.adImpressions() > 0 ? revenue.adImpressionCpm() : null, score));
         }
         rows.sort(Comparator.comparingDouble(RankRow::score).reversed().thenComparing(RankRow::videoId));
         return Map.of("period", p, "metric", metric, "format", format, "eligibleVideos", videos.size(),
                 "rankedVideos", rows.size(), "items", rows.stream().limit(n).toList(),
                 "notes", List.of("Valori stimati Analytics; righe mancanti escluse. Copertura delle metriche aggregata non certificata.",
-                        "Shorts: engaged views per conversione/RPM; video lunghi: views. Conversione con almeno 100 visualizzazioni del denominatore.",
+                        "Shorts: engaged views per conversione/RPM; video lunghi: views. Ranking conversione e RPM con almeno 100 visualizzazioni del denominatore. CPM pubblicitari opzionali.",
                         "Ricavi in EUR; non includono necessariamente commissioni Shopping. Nessuna causalità implicita."));
     }
 
@@ -177,6 +180,37 @@ public class ChannelGrowthService {
                 "items", rows.stream().limit(n).toList(), "note", "Candidati lessicali, non conferma di pertinenza narrativa: verifica il contenuto.");
     }
 
+    public Object playlistSuggestions(String playlistId, List<String> topics, int n, GrowthChannelChanges playlistChanges) {
+        limit(n);
+        if (topics.isEmpty() || topics.size() > 10 || topics.stream().anyMatch(t -> t == null || t.isBlank() || t.length() > 100))
+            throw new IllegalArgumentException("Indica da 1 a 10 argomenti specifici della playlist");
+        var target = new TreeSet<String>();
+        for (String topic : topics) target.addAll(keywords(topic,List.of()));
+        if (target.isEmpty()) throw new IllegalArgumentException("Argomenti troppo generici");
+        var existing = new HashSet<String>();
+        String pageToken = null;
+        for (int page = 0; page < 40; page++) {
+            var result = playlistChanges.playlistItems(playlistId,pageToken);
+            for (var item : result.path("items")) {
+                String id = item.path("snippet").path("resourceId").path("videoId").asText("");
+                if (!id.isBlank()) existing.add(id);
+            }
+            pageToken = result.path("nextPageToken").asText(null);
+            if (pageToken == null || pageToken.isBlank()) break;
+        }
+        if (pageToken != null && !pageToken.isBlank()) throw new IllegalStateException("Playlist oltre il limite di 2000 elementi");
+        var rows = new ArrayList<RelatedRow>();
+        for (var v : videos("VIDEO", LocalDate.now(clock.withZone(PACIFIC)))) {
+            if (existing.contains(v.videoId())) continue;
+            var common = new TreeSet<>(keywords(v.title(),v.tags()));
+            common.retainAll(target);
+            if (!common.isEmpty()) rows.add(new RelatedRow(v.videoId(),v.title(),v.youtubeUrl(),List.copyOf(common)));
+        }
+        rows.sort(Comparator.comparingInt((RelatedRow r) -> r.common().size()).reversed().thenComparing(RelatedRow::videoId));
+        return Map.of("playlistId",playlistId,"topics",topics,"alreadyPresent",existing.size(),"candidates",rows.size(),
+                "items",rows.stream().limit(n).toList(),"note","Corrispondenze lessicali, non conferma editoriale. Verifica e prepara ogni aggiunta.");
+    }
+
     public Object prepareLinks(String id, List<String> relatedIds, List<Affiliate> affiliates, VideoOptimizationService edits) {
         var target = ownedPublic(id);
         if (relatedIds.size() > 5 || affiliates.size() > 5 || relatedIds.isEmpty() && affiliates.isEmpty())
@@ -193,7 +227,7 @@ public class ChannelGrowthService {
             }
         }
         if (!affiliates.isEmpty()) {
-            addition.append("\n\nProdotti citati nel video (link affiliati: potremmo ricevere una commissione):\n");
+            addition.append("\n\nProdotti citati nel video (link affiliati):\nIn qualità di Affiliato Amazon ricevo un guadagno dagli acquisti idonei.\n");
             var seen = new HashSet<String>();
             for (var a : affiliates) {
                 validateAffiliate(a);
@@ -252,7 +286,7 @@ public class ChannelGrowthService {
 
     public record Period(LocalDate from, LocalDate to) {}
     public record RankRow(String videoId, String title, String format, long views, long engagedViews, long subscribersGained,
-                          long subscribersLost, Double conversionPercent, Double revenueEur, Double rpmEur, double score) {}
+                          long subscribersLost, Double conversionPercent, Double revenueEur, Double rpmEur, Double playbackCpmEur, Double impressionCpmEur, double score) {}
     public record EvergreenRow(String videoId, String title, long previousViews, long recentViews, long increase, Double increasePercent) {}
     public record RelatedRow(String videoId, String title, String url, List<String> common) {}
     public record Affiliate(String name, String url) {}
