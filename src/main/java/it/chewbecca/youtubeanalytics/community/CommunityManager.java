@@ -149,9 +149,30 @@ public class CommunityManager {
     }
 
     public PublishResult publish(String id, int revision, String confirmation, boolean simulate) {
+        return publishApproved(id, revision, confirmation, simulate, false);
+    }
+
+    /** Internal scheduler only; caller verifies authenticated approval of the exact one-item draft. */
+    public PublishResult publishDashboardApproved(String id, int revision, String exactReply, boolean simulate) {
+        var batch = preview(id);
+        if (batch.revision() != revision || batch.items().size() != 1) throw new IllegalStateException("Bozza commento modificata");
+        var item = batch.items().getFirst();
+        if (!"DRAFT".equals(item.status()) || !Objects.equals(item.reply(), exactReply))
+            throw new IllegalStateException("Risposta diversa da quella approvata");
+        var thread = requireThread(channel(), item.threadId());
+        var original = thread.root().id().equals(item.commentId()) ? thread.root() : youtube.replies(thread, true).stream()
+                .filter(r -> item.commentId().equals(r.id())).findFirst().orElseThrow(() -> new IllegalStateException("Commento non disponibile"));
+        if (!Objects.equals(item.original(), original.text())) throw new IllegalStateException("Commento cambiato dopo l’approvazione");
+        if (simulate || dryRun) return new PublishResult(batch, List.of(new Outcome(1, "WOULD_PUBLISH", null)), true, false);
+        tokens.requireForceSslScope();
+        var approved = repository.revise(channel(), id, revision, List.of(new Edit(item.number(), "APPROVE", null)));
+        return publishApproved(id, approved.revision(), null, false, true);
+    }
+
+    private PublishResult publishApproved(String id, int revision, String confirmation, boolean simulate, boolean dashboardApproval) {
         String channel = channel();
         var batch = repository.get(channel, id);
-        if (batch.revision() != revision || !batch.confirmation().equals(confirmation)) {
+        if (batch.revision() != revision || (!dashboardApproval && !batch.confirmation().equals(confirmation))) {
             throw new IllegalArgumentException("Conferma la pubblicazione della revisione mostrata");
         }
         boolean simulation = simulate || dryRun;
