@@ -163,6 +163,9 @@ public class CommunityManager {
         var original = thread.root().id().equals(item.commentId()) ? thread.root() : youtube.replies(thread, true).stream()
                 .filter(r -> item.commentId().equals(r.id())).findFirst().orElseThrow(() -> new IllegalStateException("Commento non disponibile"));
         if (!Objects.equals(item.original(), original.text())) throw new IllegalStateException("Commento cambiato dopo l’approvazione");
+        if (!thread.canReply() || !original.isPublishedOrUnspecified()) return new PublishResult(batch, List.of(new Outcome(1, "UNREPLYABLE", null)), simulate || dryRun, false);
+        if (youtube.replies(thread, true).stream().anyMatch(reply -> channel().equals(reply.authorChannel())))
+            return new PublishResult(batch, List.of(new Outcome(1, "ALREADY_REPLIED", null)), simulate || dryRun, false);
         if (simulate || dryRun) return new PublishResult(batch, List.of(new Outcome(1, "WOULD_PUBLISH", null)), true, false);
         tokens.requireForceSslScope();
         var approved = repository.revise(channel(), id, revision, List.of(new Edit(item.number(), "APPROVE", null)));
