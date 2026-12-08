@@ -11,6 +11,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.util.List;
+import java.util.ArrayList;
+import it.chewbecca.youtubeanalytics.chatgpt.OpenAiFileDownloadService;
+import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailImages;
 import java.util.Map;
 
 import static it.chewbecca.youtubeanalytics.mcp.ChewbeccaStudioMcpSupport.*;
@@ -20,7 +23,7 @@ import static it.chewbecca.youtubeanalytics.mcp.ChewbeccaStudioMcpSupport.Mode.*
 @ConditionalOnProperty(name={"app.mcp.enabled","app.growth-hub.enabled"},havingValue="true")
 public class ChewbeccaGrowthHubMcpTools {
     @Bean
-    List<SyncToolSpecification> chewbeccaGrowthHubTools(GrowthHubStore store,GrowthHubCoordinator hub,ObjectMapper json,
+    List<SyncToolSpecification> chewbeccaGrowthHubTools(GrowthHubStore store,GrowthHubCoordinator hub,ObjectMapper json,OpenAiFileDownloadService files,
             @Value("${app.mcp.public-url}") String url) {
         var tool=new ChewbeccaStudioMcpSupport(json,url);
         return List.of(
@@ -47,7 +50,7 @@ public class ChewbeccaGrowthHubMcpTools {
             tool.tool("chewbecca_hub_stage_video_action",DATA+"""
                 Registra una proposta testuale precisa assegnata al responsabile indicato per una settimana aperta.
                 Galli: performance; Segalla: monetizzazione; Nicola: SEO; Simone: metadati di contenuti già caricati;
-                Filippo e Pietro sono profili di sola consulenza: nessuna proposta eseguibile. Nessuna immagine o MP4.
+                Filippo usa esclusivamente il tool di staging copertine; Pietro è di sola consulenza. Nessuna immagine o MP4 in questo tool.
                 Prima usa metriche, contesto e storico del video per verificare pertinenza e cooldown.
                 Massimo 10 proposte a persona, anche considerando quelle ancora attive delle settimane passate.
                 Se una proposta è scaduta, riproponila soltanto se nuovi dati giustificano un nuovo intervento.
@@ -80,6 +83,17 @@ public class ChewbeccaGrowthHubMcpTools {
             tool.tool("chewbecca_hub_stage_caption",DATA+"Registra per Matteo Galli una nuova traccia VTT tradotta completa con identici timestamp della sorgente verificata, massimo 32 KiB. Nessun upload prima di approvazione.",
                 Map.of("week_id",text(),"video_id",text(),"source_track_id",text(),"language",text(),"name",text(),"vtt",text(),"reason",text()),List.of("week_id","video_id","source_track_id","language","name","vtt","reason"),APPROVAL,
                 args->out(hub.stageCaption(required(args,"week_id"),required(args,"video_id"),required(args,"source_track_id"),required(args,"language"),required(args,"name"),required(args,"vtt"),required(args,"reason")))),
+            tool.tool("chewbecca_hub_stage_thumbnail",DATA+"""
+                Registra tre immagini reali generate da ChatGPT per Filippo, video lungo pubblico, nessuna pubblicazione.
+                Prima verifica metriche, stile ufficiale, miniatura corrente, storico e assenza di proposte concorrenti.
+                Tre JPEG distinti A/B/C, normalizzati a 1280x720 e compressi entro 400 KB. Massimo 30 immagini attive.
+                La scelta appartiene esclusivamente a Filippo autenticato. Non inventare file o conferme.
+                """,Map.of("week_id",text(),"video_id",text(),"reason",text(),"option_a",FILE_REF,"option_b",FILE_REF,"option_c",FILE_REF),
+                List.of("week_id","video_id","reason","option_a","option_b","option_c"),APPROVAL,true,args->{
+                    var images=new ArrayList<byte[]>();
+                    for(String key:FILE_KEYS)images.add(ThumbnailImages.boundedJpeg(download(files,args,key)));
+                    return out(hub.stageThumbnail(required(args,"week_id"),required(args,"video_id"),required(args,"reason"),images));
+                }),
             tool.tool("chewbecca_hub_stage_comment_action",DATA+"""
                 Registra una proposta di risposta esatta per Matteo Galli. Leggi il thread completo e verifica la
                 correttezza, non proporre risposte a spam, insulti, provocazioni o commenti già risposti.
