@@ -17,6 +17,28 @@ class GrowthHubCoordinatorTest {
         assertThat(GrowthHubCoordinator.supportsAction("filippo","COMMENT_REPLY")).isFalse();
         assertThat(GrowthHubCoordinator.supportsAction("nicola","MANUAL")).isFalse();
     }
+    @Test void newActionsAreOwnedByGalliAndNeverByAdvisoryProfiles() {
+        for(String kind:java.util.List.of("PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD")){
+            assertThat(GrowthHubCoordinator.supportsAction("matteo-galli",kind)).isTrue();
+            for(String member:java.util.List.of("nicola","simone","matteo-segalla","filippo","pietro"))
+                assertThat(GrowthHubCoordinator.supportsAction(member,kind)).isFalse();
+        }
+    }
+    @Test void ratingUsesRelativeChangeAndBounds(){
+        assertThat(GrowthHubChannelScore.rating(0)).isEqualTo(5);
+        assertThat(GrowthHubChannelScore.rating(20)).isEqualTo(6);
+        assertThat(GrowthHubChannelScore.rating(-20)).isEqualTo(4);
+        assertThat(GrowthHubChannelScore.rating(200)).isEqualTo(10);
+        assertThat(GrowthHubChannelScore.rating(-100)).isEqualTo(1);
+        assertThat(GrowthHubChannelScore.category("views","Visualizzazioni",null,100d)).doesNotContainKey("score");
+    }
+    @Test void playlistPreviewIncludesExactApprovedVisibilityAndDescription(){
+        var p=new it.chewbecca.youtubeanalytics.performance.GrowthChannelChanges.Preview("draft","PLAYLIST_CREATE",
+            java.util.Map.of("title","Ahsoka","description","Video su Ahsoka","privacy","private"),"unused","unused");
+        var input=GrowthHubCoordinator.changeInput(p,"Organizza i contenuti pertinenti");
+        assertThat(input.afterText()).contains("Ahsoka","private","Video su Ahsoka");
+        assertThat(input.kind()).isEqualTo("PLAYLIST_CREATE");
+    }
     @Test void defaultScheduleUsesRomeAndNextDayExecution() {
         var schedule = new Schedule(7, LocalTime.of(15,0), LocalTime.of(7,0), true,1);
         var key = GrowthHubCoordinator.weekKey(LocalDate.of(2026,12,13));

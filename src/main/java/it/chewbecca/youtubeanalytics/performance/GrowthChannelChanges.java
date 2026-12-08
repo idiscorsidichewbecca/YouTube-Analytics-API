@@ -162,7 +162,7 @@ public class GrowthChannelChanges {
         if (position < 0 || position >= count || old < 0 || old == position)
             throw new IllegalArgumentException("Posizione non valida o invariata (indice zero-based)");
         return stage("PLAYLIST_MOVE", Map.of("playlistId", playlistId, "itemId", itemId,
-                "position", position, "previousPosition", old, "title", item.path("snippet").path("title").asText()),
+                "position", position, "previousPosition", old, "title", item.path("snippet").path("title").asText(),"playlistTitle",playlist.path("snippet").path("title").asText()),
                 snapshot(playlist, item));
     }
 
@@ -178,7 +178,7 @@ public class GrowthChannelChanges {
         if (video.path("localizations").has(targetLanguage))
             throw new IllegalArgumentException("Traduzione già esistente: nessuna sovrascrittura automatica");
         return stage("LOCALIZATION_ADD", Map.of("videoId", id, "sourceLanguage", source, "targetLanguage", targetLanguage,
-                "title", title, "description", description), snapshot(video));
+                "title", title, "description", description, "originalTitle",snippet.path("title").asText(),"originalDescription",snippet.path("description").asText()), snapshot(video));
     }
 
     private JsonNode snapshot(JsonNode... nodes) {
@@ -212,6 +212,26 @@ public class GrowthChannelChanges {
         var draft = draft(id);
         var preview = draft.preview();
         if (!preview.confirmation().equals(confirmation)) throw new IllegalArgumentException("Conferma non corrispondente alla bozza");
+        return execute(draft,simulate,true);
+    }
+
+    /** Move a freshly prepared draft into the authenticated Hub approval lifecycle. */
+    public synchronized Draft detachForHub(String id) {
+        var d=draft(id);
+        if(!drafts.asMap().remove(id,d))throw new IllegalStateException("Bozza non disponibile");
+        return d;
+    }
+
+    /** Only the Hub worker may invoke this method after claiming an authenticated approval.
+     * The persisted immutable draft retains its original ownership and ETag checks. */
+    public synchronized Object applyHub(Draft d,boolean simulate) {
+        if(d==null||!owner().equals(d.owner()))throw new IllegalStateException("Canale cambiato");
+        return execute(d,simulate,false);
+    }
+
+    private Object execute(Draft draft,boolean simulate,boolean transientDraft) {
+        var preview=draft.preview();
+        String id=preview.id();
         // Scope is required even for a simulated write to confirm readiness.
         tokens.requireForceSslScope();
         var data = preview.data();
@@ -277,7 +297,7 @@ public class GrowthChannelChanges {
         if (simulate || dryRun) return Map.of("draftId", id, "status", "DRY_RUN", "action", action);
         if (!owner().equals(draft.owner())) throw new IllegalStateException("Canale cambiato");
         // Consume before sending. A timeout is never followed by an automatic retry.
-        if (!drafts.asMap().remove(id, draft)) throw new IllegalStateException("Bozza già utilizzata o scaduta");
+        if (transientDraft && !drafts.asMap().remove(id, draft)) throw new IllegalStateException("Bozza già utilizzata o scaduta");
         response = youtube.write(DATA, resource, Map.of("part", part), body, put, etag);
         if (response == null || response.path("id").asText("").isBlank())
             throw new IllegalStateException("Esito non confermato: rileggi YouTube prima di riprovare");
@@ -289,5 +309,5 @@ public class GrowthChannelChanges {
     }
 
     public record Preview(String id, String action, Map<String,Object> data, String confirmation, String note) {}
-    private record Draft(String owner, Preview preview, JsonNode expected) {}
+    public record Draft(String owner, Preview preview, JsonNode expected) {}
 }

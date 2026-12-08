@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.server.McpStatelessServerFeatures.SyncToolSpecification;
 import it.chewbecca.youtubeanalytics.growthhub.GrowthHubCoordinator;
 import it.chewbecca.youtubeanalytics.growthhub.GrowthHubStore;
+import it.chewbecca.youtubeanalytics.performance.ChannelGrowthService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -59,6 +60,26 @@ public class ChewbeccaGrowthHubMcpTools {
                 List.of("week_id","member_id","video_id","action","reason","options","choice"),APPROVAL,
                 args->out(hub.stageVideo(required(args,"week_id"),required(args,"member_id"),required(args,"video_id"),required(args,"action"),
                         required(args,"reason"),strings(args,"options"),required(args,"choice")))),
+            tool.tool("chewbecca_hub_stage_links",DATA+"Registra per Nicola collegamenti verificati a video pubblici pertinenti; descrizione completa, nessuna pubblicazione.",Map.of("week_id",text(),"video_id",text(),"related_video_ids",array(text()),"reason",text()),List.of("week_id","video_id","related_video_ids","reason"),APPROVAL,
+                args->out(hub.stageLinks(required(args,"week_id"),required(args,"video_id"),strings(args,"related_video_ids"),required(args,"reason")))),
+            tool.tool("chewbecca_hub_stage_chapters",DATA+"Registra capitoli per Nicola. Usa solo timestamp della trascrizione completa verificata o forniti dal titolare; nessuna pubblicazione.",
+                Map.of("week_id",text(),"video_id",text(),"chapters",array(object(Map.of("seconds",integer(),"title",text()),List.of("seconds","title"))),"reason",text()),List.of("week_id","video_id","chapters","reason"),APPROVAL,
+                args->out(hub.stageChapters(required(args,"week_id"),required(args,"video_id"),list(args,"chapters").stream().map(item->{var r=row(item);return new ChannelGrowthService.Chapter(num(r,"seconds",-1),required(r,"title"));}).toList(),required(args,"reason")))),
+            tool.tool("chewbecca_hub_stage_playlist_create",DATA+"Registra una playlist per Matteo Galli; non crea ancora la playlist. Default private; pubblica solo se il responsabile approva la visibilità esplicita.",
+                Map.of("week_id",text(),"title",text(),"description",text(),"privacy",strings("private","unlisted","public"),"reason",text()),List.of("week_id","title","reason"),APPROVAL,
+                args->out(hub.stagePlaylistCreate(required(args,"week_id"),required(args,"title"),java.util.Objects.toString(str(args,"description"),""),java.util.Objects.toString(str(args,"privacy"),"private"),required(args,"reason")))),
+            tool.tool("chewbecca_hub_stage_playlist_add",DATA+"Registra per Matteo Galli aggiunta di un singolo video pubblico pertinente a una playlist del canale. Nessuna pubblicazione.",
+                Map.of("week_id",text(),"playlist_id",text(),"video_id",text(),"reason",text()),List.of("week_id","playlist_id","video_id","reason"),APPROVAL,
+                args->out(hub.stagePlaylistAdd(required(args,"week_id"),required(args,"playlist_id"),required(args,"video_id"),required(args,"reason")))),
+            tool.tool("chewbecca_hub_stage_playlist_move",DATA+"Registra per Matteo Galli uno spostamento in una playlist; position zero-based. Leggi ordine effettivo, nessuna rimozione.",
+                Map.of("week_id",text(),"playlist_id",text(),"item_id",text(),"position",integer(),"reason",text()),List.of("week_id","playlist_id","item_id","position","reason"),APPROVAL,
+                args->out(hub.stagePlaylistMove(required(args,"week_id"),required(args,"playlist_id"),required(args,"item_id"),num(args,"position",-1),required(args,"reason")))),
+            tool.tool("chewbecca_hub_stage_localization",DATA+"Registra per Matteo Galli una nuova localizzazione verificata, senza sovrascrivere lingue esistenti. Conserva link e significato. Se lingua sorgente assente, richiedila esplicitamente.",
+                Map.of("week_id",text(),"video_id",text(),"target_language",text(),"source_language",text(),"title",text(),"description",text(),"reason",text()),List.of("week_id","video_id","target_language","title","description","reason"),APPROVAL,
+                args->out(hub.stageLocalization(required(args,"week_id"),required(args,"video_id"),required(args,"target_language"),str(args,"source_language"),required(args,"title"),required(args,"description"),required(args,"reason")))),
+            tool.tool("chewbecca_hub_stage_caption",DATA+"Registra per Matteo Galli una nuova traccia VTT tradotta completa con identici timestamp della sorgente verificata, massimo 32 KiB. Nessun upload prima di approvazione.",
+                Map.of("week_id",text(),"video_id",text(),"source_track_id",text(),"language",text(),"name",text(),"vtt",text(),"reason",text()),List.of("week_id","video_id","source_track_id","language","name","vtt","reason"),APPROVAL,
+                args->out(hub.stageCaption(required(args,"week_id"),required(args,"video_id"),required(args,"source_track_id"),required(args,"language"),required(args,"name"),required(args,"vtt"),required(args,"reason")))),
             tool.tool("chewbecca_hub_stage_comment_action",DATA+"""
                 Registra una proposta di risposta esatta per Matteo Galli. Leggi il thread completo e verifica la
                 correttezza, non proporre risposte a spam, insulti, provocazioni o commenti già risposti.

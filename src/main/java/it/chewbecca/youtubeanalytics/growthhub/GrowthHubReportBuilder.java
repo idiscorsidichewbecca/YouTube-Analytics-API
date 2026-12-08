@@ -31,12 +31,14 @@ public class GrowthHubReportBuilder {
     private final ObjectProvider<InstagramQuizService> stories;
     private final YouTubePublicationCalendar calendar;
     private final GrowthHubMemoryGuard memory;
+    private final GrowthHubChannelScore channelScore;
+    private final it.chewbecca.youtubeanalytics.performance.GrowthChannelChanges changes;
 
     public GrowthHubReportBuilder(GrowthHubStore store,PerformanceAdvisor advisor,ChannelGrowthService growth,
                                   VideoOptimizationService edits,CommunityManager comments,InstagramAnalyticsService instagram,
-                                  YouTubePublicationCalendar calendar,GrowthHubMemoryGuard memory,ObjectProvider<InstagramQuizService> stories) {
+                                  YouTubePublicationCalendar calendar,GrowthHubMemoryGuard memory,ObjectProvider<InstagramQuizService> stories,GrowthHubChannelScore channelScore,it.chewbecca.youtubeanalytics.performance.GrowthChannelChanges changes) {
         this.store=store;this.advisor=advisor;this.growth=growth;this.edits=edits;
-        this.comments=comments;this.instagram=instagram;this.calendar=calendar;this.memory=memory;this.stories=stories;
+        this.comments=comments;this.instagram=instagram;this.calendar=calendar;this.memory=memory;this.stories=stories;this.channelScore=channelScore;this.changes=changes;
     }
 
     /** One sequential run, six independent reports, one bounded payload per person. */
@@ -45,6 +47,7 @@ public class GrowthHubReportBuilder {
         LocalDate from=day.minusDays(27);
         var shared=new HashMap<String,Object>();
         int good=0;
+        if(memory.available())try{channelScore.refresh(day);}catch(RuntimeException e){log.warn("growth_hub_channel_score unavailable exception={}",e.getClass().getSimpleName());}
         for(var member:store.members()) {
             var evidence=new LinkedHashMap<String,Object>();
             evidence.put("from",from);evidence.put("to",day);
@@ -57,6 +60,10 @@ public class GrowthHubReportBuilder {
                         summary="Organizza le prossime pubblicazioni e usa i contenuti che attirano pubblico come spunto editoriale.";
                         capture(evidence,"leaders",()->advisor.leaders(day.minusDays(6),day,5));
                         capture(evidence,"shorts",()->growth.rank("SUBSCRIBERS","SHORT",from,day,5));
+                        capture(evidence,"retention",()->{
+                            var leaders=advisor.leaders(day.minusDays(6),day,3);
+                            return leaders.stream().filter(v->"VIDEO".equals(v.video().format())).limit(2).map(v->Map.of("video",v.video(),"retention",growth.retention(v.video().videoId(),from,day))).toList();
+                        });
                         capture(evidence,"calendar",()->calendar.between(week.scheduledAt().toInstant(),week.scheduledAt().plusDays(7).toInstant())
                                 .stream().limit(30).toList());
                     }
@@ -65,6 +72,7 @@ public class GrowthHubReportBuilder {
                         summary="Andamento del canale, contenuti evergreen e commenti YouTube candidati a risposta.";
                         capture(evidence,"channel",()->advisor.channelMetrics(from,day,List.of("CORE","ENGAGEMENT","RATIOS","TRAFFIC")));
                         capture(evidence,"evergreen",()->growth.evergreen("VIDEO",day,10));
+                        capture(evidence,"playlists",()->changes.playlists(null));
                         capture(evidence,"subscriberLeaders",()->growth.rank("SUBSCRIBERS","VIDEO",from,day,10));
                         capture(evidence,"videoAudit",()->audit(shared,day));
                         capture(evidence,"pendingComments",()->pendingComments(week.scheduledAt().atZoneSameInstant(ZoneId.of("Europe/Rome")).toLocalDate().minusDays(1)));
@@ -97,6 +105,7 @@ public class GrowthHubReportBuilder {
                         title="SEO, retention e contenuti";
                         summary="Individua ricerche, temi e video da ottimizzare, con interventi precisi su titolo o descrizione.";
                         capture(evidence,"search",()->growth.seo(from,day));
+                        capture(evidence,"related",()->advisor.leaders(day.minusDays(6),day,3).stream().filter(v->"VIDEO".equals(v.video().format())).limit(2).map(v->growth.related(v.video().videoId(),5)).toList());
                         capture(evidence,"videoAudit",()->{
                             var report=audit(shared,day);
                             return report;

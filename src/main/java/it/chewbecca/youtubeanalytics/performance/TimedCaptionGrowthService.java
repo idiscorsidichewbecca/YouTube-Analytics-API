@@ -136,6 +136,23 @@ public class TimedCaptionGrowthService {
         var d = draft(id);
         var p = d.preview();
         if (!p.confirmation().equals(confirmation)) throw new IllegalArgumentException("Conferma non corrispondente");
+        return execute(d,simulate,true);
+    }
+
+    public synchronized Draft detachForHub(String id) {
+        var d=draft(id);
+        if(!drafts.asMap().remove(id,d))throw new IllegalStateException("Bozza non disponibile");
+        return d;
+    }
+
+    /** Invoked exclusively after the Hub worker has claimed an approved revision. */
+    public synchronized Object applyHub(Draft d,boolean simulate) throws IOException {
+        if(d==null||!owner().equals(d.owner()))throw new IllegalStateException("Canale cambiato");
+        return execute(d,simulate,false);
+    }
+
+    private Object execute(Draft d,boolean simulate,boolean transientDraft) throws IOException {
+        var p=d.preview();String id=p.id();
         var tracks = tracks(p.videoId());
         track(tracks, p.sourceTrackId());
         ensureAbsent(tracks, p.language(), p.name());
@@ -149,7 +166,7 @@ public class TimedCaptionGrowthService {
         byte[] body = ("--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadata +
                 "\r\n--" + boundary + "\r\nContent-Type: application/octet-stream\r\n\r\n" + p.vtt() +
                 "\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
-        if (!drafts.asMap().remove(id, d)) throw new IllegalStateException("Bozza già utilizzata o scaduta");
+        if (transientDraft && !drafts.asMap().remove(id, d)) throw new IllegalStateException("Bozza già utilizzata o scaduta");
         var result = rest.post().uri("https://www.googleapis.com/upload/youtube/v3/captions?part=snippet&uploadType=multipart")
                 .headers(h -> h.setBearerAuth(tokens.getValidAccessToken()))
                 .contentType(MediaType.parseMediaType("multipart/related; boundary=" + boundary))
@@ -224,5 +241,5 @@ public class TimedCaptionGrowthService {
     public record Cue(long startMs, long endMs, String text) {}
     public record Preview(String id, String videoId, String sourceTrackId, String language, String name, int cueCount,
                           String vtt, String confirmation, String note) {}
-    private record Draft(String owner, String sourceDigest, Preview preview) {}
+    public record Draft(String owner, String sourceDigest, Preview preview) {}
 }

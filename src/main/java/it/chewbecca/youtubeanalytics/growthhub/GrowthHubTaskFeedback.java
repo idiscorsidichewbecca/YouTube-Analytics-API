@@ -40,6 +40,10 @@ public record GrowthHubTaskFeedback(String approvalStatus,String executionStatus
             case "VIDEO_TITLE" -> "YouTube ha accettato l’aggiornamento del titolo approvato.";
             case "VIDEO_DESCRIPTION" -> "YouTube ha accettato l’aggiornamento della descrizione approvata.";
             case "COMMENT_REPLY" -> "La pubblicazione della risposta è stata confermata.";
+            case "CAPTION_ADD" -> "YouTube ha accettato la traccia tradotta. La disponibilità effettiva sarà verificata nei controlli successivi.";
+            case "PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE" -> "YouTube ha confermato la modifica della playlist.";
+            case "LOCALIZATION_ADD" -> "YouTube ha accettato la traduzione del titolo e della descrizione.";
+
             default -> "L’esecuzione è stata registrata come riuscita.";
         };
     }
