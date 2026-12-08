@@ -9,3 +9,8 @@ create table gh_login (
  locked_until timestamptz,
  check ((username='admin' and member_id is null) or (username<>'admin' and member_id is not null))
 );
+
+-- Identity only. Credentials must be provisioned by an authenticated administrator.
+insert into gh_login(username,member_id) values
+('simone','simone'),('matteo.galli','matteo-galli'),('matteo.segalla','matteo-segalla'),
+('filippo','filippo'),('pietro','pietro'),('nicola','nicola'),('admin',null);
