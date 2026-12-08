@@ -15,6 +15,8 @@ RUN mvn -B -DskipTests dependency:go-offline
 
 COPY src ./src
 COPY --from=ui-build /ui/dist/ ./src/main/resources/static/hub/
+COPY build-tools/GenerateHubIcons.java ./build-tools/GenerateHubIcons.java
+RUN java -Djava.awt.headless=true build-tools/GenerateHubIcons.java src/main/resources/instagram/quiz-template.png src/main/resources/static/hub
 
 # Gate deploys on the persistent caption cache and client regression tests.
 RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubCoordinatorTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest
