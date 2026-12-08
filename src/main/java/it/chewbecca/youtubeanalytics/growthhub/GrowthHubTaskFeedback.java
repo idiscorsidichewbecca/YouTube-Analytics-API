@@ -29,7 +29,7 @@ public record GrowthHubTaskFeedback(String approvalStatus,String executionStatus
             case "FAILED" -> new GrowthHubTaskFeedback(approval,"FAILED","Operazione non riuscita",failure(reason),true);
             case "UNKNOWN" -> new GrowthHubTaskFeedback(approval,"NEEDS_REVIEW","Esito da verificare",unknown(reason),true);
             case "EXPIRED" -> new GrowthHubTaskFeedback(approval,"EXPIRED","Finestra scaduta",
-                    decidedAt==null?"La proposta non è stata approvata entro la finestra utile.":"La finestra di esecuzione è terminata senza applicare la modifica. Verifica scheduler, autorizzazioni e disponibilità del servizio; occorre una nuova proposta.",decidedAt!=null);
+                    decidedAt==null?"La proposta non è stata approvata entro i 15 giorni.":manual?"L’attività manuale non è stata completata entro il termine.":"La finestra di esecuzione è terminata senza applicare la modifica. Verifica scheduler, autorizzazioni e disponibilità del servizio; occorre una nuova proposta.",decidedAt!=null);
             default -> new GrowthHubTaskFeedback("UNKNOWN","NEEDS_REVIEW","Stato da verificare","Contatta l’amministratore.",true);
         };
     }

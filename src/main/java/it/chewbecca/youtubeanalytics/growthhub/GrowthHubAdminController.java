@@ -33,6 +33,8 @@ public class GrowthHubAdminController {
     public ResponseEntity<?> status(Authentication auth) { admin(auth);return response(coordinator.status()); }
     @GetMapping("/members")
     public ResponseEntity<?> members(Authentication auth) { admin(auth);return response(store.members()); }
+    @GetMapping("/members/{id}/overview")
+    public ResponseEntity<?> overview(Authentication auth,@PathVariable String id) { admin(auth);return response(store.overview(id)); }
     @PutMapping("/schedule")
     public ResponseEntity<?> schedule(Authentication auth,@RequestHeader("X-Growth-Admin") String header,
                                        @RequestBody GrowthHubStore.Schedule schedule) {

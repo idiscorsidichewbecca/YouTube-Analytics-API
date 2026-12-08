@@ -48,7 +48,7 @@ class GrowthHubTaskFeedbackTest {
 
     @Test void feedbackIsExposedInTaskJson() {
         var task=new GrowthHubStore.Task("id","week","nicola","VIDEO_TITLE","video","title","reason",
-                "before","after","source",1,"A","FAILED",3,null,null,null,"QUOTA");
+                "before","after","source",1,"A","FAILED",3,null,null,null,"QUOTA",null,null,null);
         var result=new ObjectMapper().valueToTree(task);
         assertThat(result.path("feedback").path("approvalStatus").asText()).isEqualTo("APPROVED");
         assertThat(result.path("feedback").path("executionStatus").asText()).isEqualTo("FAILED");

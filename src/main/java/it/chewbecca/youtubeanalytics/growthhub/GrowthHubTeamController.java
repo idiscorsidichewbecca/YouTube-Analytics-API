@@ -17,7 +17,7 @@ public class GrowthHubTeamController {
     @GetMapping("/me")
     public ResponseEntity<?> me(@RequestHeader(value="X-Growth-Token",required=false) String token) {
         var member=store.authenticate(token);
-        return response(Map.of("member",member,"reports",store.reports(member.id())));
+        return response(store.overview(member.id()));
     }
     @GetMapping("/weeks/{weekId}/tasks")
     public ResponseEntity<?> tasks(@RequestHeader(value="X-Growth-Token",required=false) String token,@PathVariable String weekId) {

@@ -41,8 +41,8 @@ public class GrowthHubCoordinator {
     private volatile Schedule config;
     private LocalDate lastAttemptedWeek;
     private LocalDate lastMaintenance;
-    private Instant refreshedWeeks=Instant.EPOCH;
-    private List<Week> knownWeeks=List.of();
+    private Instant refreshedQueue=Instant.EPOCH;
+    private OffsetDateTime nextDue;
 
     public GrowthHubCoordinator(GrowthHubStore store,GrowthHubReportBuilder reports,PerformanceAdvisor advisor,
                                 VideoOptimizationService edits,CommunityManager community,GrowthHubMemoryGuard memory,
@@ -70,6 +70,16 @@ public class GrowthHubCoordinator {
         return key.plusDays(s.day()).atTime(s.executionTime()).atZone(ROME).toOffsetDateTime();
     }
 
+    static OffsetDateTime nextExecution(OffsetDateTime after,Schedule s) {
+        var local=after.atZoneSameInstant(ROME);
+        var key=weekKey(local.toLocalDate()).minusWeeks(1);
+        for(int i=0;i<4;i++) {
+            var slot=executionAt(key.plusWeeks(i),s);
+            if(slot.isAfter(after))return slot;
+        }
+        throw new IllegalStateException("Prossima esecuzione non calcolabile");
+    }
+
     private void safeTick() {
         try { tick(); }
         catch(RuntimeException e) { log.warn("growth_hub_tick outcome=ERROR exception={}",e.getClass().getSimpleName()); }
@@ -80,6 +90,10 @@ public class GrowthHubCoordinator {
         if(!now.toLocalDate().equals(lastMaintenance)) {
             store.maintenance();lastMaintenance=now.toLocalDate();
         }
+        if(Duration.between(refreshedQueue,clock.instant()).compareTo(Duration.ofHours(1))>=0) {
+            store.recoverExecution();nextDue=store.nextDue();refreshedQueue=clock.instant();
+        }
+        if(store.consumeQueueChange())nextDue=store.nextDue();
         // A disabled admin schedule pauses both collection and execution; no action bypasses this setting.
         var s=config;
         if(!s.enabled()||!memory.available())return;
@@ -98,23 +112,17 @@ public class GrowthHubCoordinator {
                     log.warn("growth_hub_generate outcome=FAILED exception={}",e.getClass().getSimpleName());
                 }
             }
-            refreshedWeeks=Instant.EPOCH;
+            nextDue=store.nextDue();
         }
-        if(Duration.between(refreshedWeeks,clock.instant()).compareTo(Duration.ofHours(1))>=0) {
-            store.recoverExecution();
-            knownWeeks=store.weeks();refreshedWeeks=clock.instant();
-        }
-        boolean due=knownWeeks.stream().anyMatch(w->List.of("READY","PARTIAL").contains(w.status())
-                &&!clock.instant().isBefore(w.executeAt().toInstant())
-                &&clock.instant().isBefore(w.executeAt().plusHours(24).toInstant()));
-        if(!due)return;
+        if(nextDue==null||clock.instant().isBefore(nextDue.toInstant()))return;
         // The worker never overlaps itself. No image, MP4 or unbounded task payload is read here.
         for(int i=0;i<5;i++) {
             if(!config.enabled()||!memory.available())return;
             var next=store.claimNext();
-            if(next.isEmpty())return;
+            if(next.isEmpty()) {nextDue=store.nextDue();return;}
             execute(next.get());
         }
+        nextDue=store.nextDue();
     }
 
     private Week openWeek(String id) {
@@ -131,6 +139,7 @@ public class GrowthHubCoordinator {
         if(!List.of("TITLE","DESCRIPTION").contains(action))throw new IllegalArgumentException("Solo titoli e descrizioni; copertine manuali");
         int selected=List.of("A","B","C").indexOf(choice);
         if(selected<0||selected>=options.size())throw new IllegalArgumentException("Seleziona un'alternativa esatta");
+        store.assertCanStage(w,"nicola","video:"+videoId);
         var draft=edits.prepare(videoId,action,reason,options,List.of());
         String proposed=draft.options().get(selected);
         var input=new TaskInput("VIDEO_"+action,videoId,"video:"+videoId,
@@ -141,6 +150,7 @@ public class GrowthHubCoordinator {
 
     public Task stageComment(String weekId,String threadId,String commentId,String reply,String reason) {
         var w=openWeek(weekId);
+        store.assertCanStage(w,"pietro","comment:"+threadId);
         var batch=community.prepare(List.of(new CommunityManager.Proposal(threadId,commentId,reply,"MEDIUM",reason)));
         var item=batch.items().getFirst();
         if(!"DRAFT".equals(item.status()))throw new IllegalArgumentException("Commento da gestire manualmente");
