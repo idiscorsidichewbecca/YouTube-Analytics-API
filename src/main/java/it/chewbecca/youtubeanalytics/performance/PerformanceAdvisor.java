@@ -266,20 +266,20 @@ public class PerformanceAdvisor {
                 row.put("impressions",actual.impressions());row.put("ctr",actual.ctr());
                 row.put("ctrAvailability",actual.ctrAvailability());row.put("benchmarkCtrMedian",median);row.put("peerCount",peers.size());
                 row.put("from",actual.from());row.put("to",end);
-                row.put("recommendationType",measured?"OPTIMIZE":cohort==0?"NEW_REVIEW":decline?"TEST":"RELAUNCH_REVIEW");
+                row.put("evidenceType",measured?"CTR_OPPORTUNITY":cohort==0?"NEW_VIDEO":decline?"VIEWS_DECLINE":"EDITORIAL_REVIEW");
                 row.put("reason",measured?"CTR recente inferiore di almeno il 20% rispetto al campione comparabile.":cohort==0
                         ?"Video appena pubblicato: controlla leggibilità e coerenza, senza modifiche premature."
                         :decline?"Calo di visualizzazioni nelle due settimane complete. Il CTR può essere assente: non dimostra un problema di copertina."
                         :"Video con traffico osservato: valuta un rilancio editoriale se l'argomento torna rilevante.");
-                row.put("recommendation","Per «"+v.title()+"»: prepara una variante che metta al centro il soggetto specifico del titolo, con un solo elemento dominante e una promessa leggibile su telefono. Confrontala con la miniatura esistente; non sostituirla automaticamente.");
+                
                 candidates.add(row);
             }
-            candidates.sort(Comparator.comparingInt((Map<String,Object> r)->"OPTIMIZE".equals(r.get("recommendationType"))?0:"TEST".equals(r.get("recommendationType"))?1:2));
+            candidates.sort(Comparator.comparingInt((Map<String,Object> r)->"CTR_OPPORTUNITY".equals(r.get("evidenceType"))?0:"VIEWS_DECLINE".equals(r.get("evidenceType"))?1:2));
             groups.add(Map.of("cohort",cohort==0?"NEW":cohort==1?"RECENT":"EVERGREEN",
                     "items",candidates.stream().limit(5).toList()));
         }
         return Map.of("groups",groups,"auditCoverage",inventory.size(),"shortlisted",chosen.size(),
-                "from",start,"to",end,"note","Catalogo deduplicato; fino a 12 candidati per fascia di età, massimo 5 suggerimenti per fascia. Dati mancanti non sono zero; cali di visualizzazioni non dimostrano causalità.");
+                "from",start,"to",end,"note","Catalogo deduplicato; fino a 12 candidati per fascia di età, massimo 5 candidati per fascia. Dati mancanti non sono zero; cali di visualizzazioni non dimostrano causalità.");
     }
 
     private int cohort(VideoMetadata video,LocalDate day){
