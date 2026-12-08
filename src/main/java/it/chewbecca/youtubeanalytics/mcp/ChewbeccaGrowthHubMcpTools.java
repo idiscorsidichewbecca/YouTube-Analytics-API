@@ -60,10 +60,10 @@ public class ChewbeccaGrowthHubMcpTools {
                 args->out(hub.stageVideo(required(args,"week_id"),required(args,"member_id"),required(args,"video_id"),required(args,"action"),
                         required(args,"reason"),strings(args,"options"),required(args,"choice")))),
             tool.tool("chewbecca_hub_stage_comment_action",DATA+"""
-                Registra una proposta di risposta esatta per Pietro. Leggi il thread completo e verifica la
+                Registra una proposta di risposta esatta per Matteo Galli. Leggi il thread completo e verifica la
                 correttezza, non proporre risposte a spam, insulti, provocazioni o commenti già risposti.
                 Una sola risposta per thread; prima e dopo vengono mostrati in dashboard. Il task è PENDING:
-                non approva, non pubblica, non simula conferme. Pietro autenticato decide sulla revisione esatta.
+                non approva, non pubblica, non simula conferme. Matteo Galli autenticato decide sulla revisione esatta.
                 """,Map.of("week_id",text(),"thread_id",text(),"comment_id",text(),"reply",text(),"reason",text()),
                 List.of("week_id","thread_id","comment_id","reply","reason"),APPROVAL,
                 args->out(hub.stageComment(required(args,"week_id"),required(args,"thread_id"),required(args,"comment_id"),
