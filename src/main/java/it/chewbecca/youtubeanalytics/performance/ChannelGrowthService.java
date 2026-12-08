@@ -14,7 +14,6 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 @Service
 public class ChannelGrowthService {
@@ -29,14 +28,16 @@ public class ChannelGrowthService {
     private final YouTubeAnalyticsClient analytics;
     private final ShortsClassifier classifier;
     private final PerformanceAdvisor advisor;
+    private final YouTubeVideoChanges changes;
     private final Clock clock;
 
     public ChannelGrowthService(YoutubeCatalogService catalog, YouTubeAnalyticsClient analytics,
-                                ShortsClassifier classifier, PerformanceAdvisor advisor, Clock clock) {
+                                ShortsClassifier classifier, PerformanceAdvisor advisor, YouTubeVideoChanges changes, Clock clock) {
         this.catalog = catalog;
         this.analytics = analytics;
         this.classifier = classifier;
         this.advisor = advisor;
+        this.changes = changes;
         this.clock = clock;
     }
 
@@ -180,7 +181,7 @@ public class ChannelGrowthService {
         var target = ownedPublic(id);
         if (relatedIds.size() > 5 || affiliates.size() > 5 || relatedIds.isEmpty() && affiliates.isEmpty())
             throw new IllegalArgumentException("Indica da 1 a 5 video correlati e/o prodotti verificati");
-        String base = Objects.toString(target.description(), "");
+        String base = changes.read(advisor.channel(), id).value("DESCRIPTION");
         StringBuilder addition = new StringBuilder();
         if (!relatedIds.isEmpty()) {
             addition.append("\n\nApprofondimenti sul canale:\n");
@@ -200,8 +201,8 @@ public class ChannelGrowthService {
                 addition.append(a.name()).append(" — ").append(a.url()).append('\n');
             }
         }
-        return edits.prepare(id, "DESCRIPTION", "Collegamenti editoriali e/o prodotti verificati dall'utente",
-                List.of(checkedDescription(base + addition)), List.of());
+        return edits.prepareDescription(id, "Collegamenti editoriali e/o prodotti verificati dall'utente", base,
+                checkedDescription(base + addition));
     }
 
     static void validateAffiliate(Affiliate a) {
@@ -220,10 +221,10 @@ public class ChannelGrowthService {
         var video = ownedPublic(id);
         if (!"VIDEO".equals(classifier.classify(video).type().name()))
             throw new IllegalArgumentException("Capitoli destinati ai video lunghi");
-        String base = Objects.toString(video.description(), "");
+        String base = changes.read(advisor.channel(), id).value("DESCRIPTION");
         if (EXISTING_CHAPTER.matcher(base).find()) throw new IllegalStateException("Capitoli già presenti: usa una revisione descrizione esplicita");
-        return edits.prepare(id, "DESCRIPTION", "Capitoli con timestamp verificati dall'utente",
-                List.of(checkedDescription(base + "\n\nCapitoli:\n" + chapterLines(chapters, video.durationSeconds()))), List.of());
+        return edits.prepareDescription(id, "Capitoli con timestamp verificati dall'utente", base,
+                checkedDescription(base + "\n\nCapitoli:\n" + chapterLines(chapters, video.durationSeconds())));
     }
 
     static String chapterLines(List<Chapter> chapters, long duration) {
