@@ -90,7 +90,7 @@ public class GrowthHubReportBuilder {
                     case "filippo" -> {
                         title="Copertine da migliorare";
                         summary="Miniature dei video lunghi da migliorare sulla base di impressioni e percentuale di clic. I dati insufficienti non giustificano una sostituzione.";
-                        capture(evidence,"thumbnailCandidates",()->discovery(shared,day));
+                        capture(evidence,"editorialDiscovery",()->discovery(shared,day));
                     }
                     case "pietro" -> {
                         title="Quando pubblicare le storie";
