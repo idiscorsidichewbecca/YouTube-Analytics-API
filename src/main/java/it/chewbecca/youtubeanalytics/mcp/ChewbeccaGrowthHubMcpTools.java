@@ -32,8 +32,8 @@ public class ChewbeccaGrowthHubMcpTools {
                 Sono dati interni del canale. L'accesso MCP è dell'amministratore, non un login individuale.
                 Legge anche le proposte scadute recenti per una nuova valutazione. Non riproporre automaticamente
                 lo stesso intervento: confronta i dati aggiornati e motivane la nuova rilevanza.
-                Non inventare metriche o azioni. Per Filippo suggerisci una verifica manuale delle copertine,
-                non generare immagini. Non approva e non esegue attività.
+                Non inventare metriche o azioni. Conserva le analisi delle copertine nei report, non nella coda.
+                Genera soltanto modifiche eseguibili con valore originale e nuovo valore. Non forzare il numero di proposte. Non approva e non esegue attività.
                 """,Map.of("week_id",text(),"member_id",strings("simone","matteo-galli","matteo-segalla","filippo","pietro","nicola")),
                 List.of("week_id","member_id"),READ,args->{
                     String week=required(args,"week_id"),member=required(args,"member_id");
@@ -44,18 +44,20 @@ public class ChewbeccaGrowthHubMcpTools {
                             "expired",overview.tasks().stream().filter(t->"EXPIRED".equals(t.status())).limit(10).toList()));
                 }),
             tool.tool("chewbecca_hub_stage_video_action",DATA+"""
-                Registra una proposta testuale precisa assegnata a Nicola per una settimana aperta.
+                Registra una proposta testuale precisa assegnata al responsabile indicato per una settimana aperta.
+                Galli: performance; Segalla: monetizzazione; Nicola: SEO; Simone: metadati di contenuti già caricati;
+                Filippo: metadati Shorts già caricati. Mai attività manuali da approvare. Nessuna immagine o MP4.
                 Prima usa metriche, contesto e storico del video per verificare pertinenza e cooldown.
                 Massimo 10 proposte a persona, anche considerando quelle ancora attive delle settimane passate.
                 Se una proposta è scaduta, riproponila soltanto se nuovi dati giustificano un nuovo intervento.
                 Per TITLE genera tre alternative distinte e indica una sola scelta A/B/C. Per DESCRIPTION
                 fornisci un testo completo e scelta A; mantieni link e capitoli esistenti. Non fare supposizioni.
-                La dashboard mostra il valore prima e dopo. Solo Nicola autenticato può approvare la revisione
+                La dashboard mostra il valore prima e dopo. Solo il responsabile assegnato autenticato può approvare la revisione
                 in dashboard. Questa azione NON approva né modifica YouTube e non genera copertine.
-                """,Map.of("week_id",text(),"video_id",text(),"action",strings("TITLE","DESCRIPTION"),
+                """,Map.of("week_id",text(),"member_id",strings("simone","matteo-galli","matteo-segalla","filippo","nicola"),"video_id",text(),"action",strings("TITLE","DESCRIPTION"),
                         "reason",text(),"options",array(text()),"choice",strings("A","B","C")),
-                List.of("week_id","video_id","action","reason","options","choice"),APPROVAL,
-                args->out(hub.stageVideo(required(args,"week_id"),required(args,"video_id"),required(args,"action"),
+                List.of("week_id","member_id","video_id","action","reason","options","choice"),APPROVAL,
+                args->out(hub.stageVideo(required(args,"week_id"),required(args,"member_id"),required(args,"video_id"),required(args,"action"),
                         required(args,"reason"),strings(args,"options"),required(args,"choice")))),
             tool.tool("chewbecca_hub_stage_comment_action",DATA+"""
                 Registra una proposta di risposta esatta per Pietro. Leggi il thread completo e verifica la
