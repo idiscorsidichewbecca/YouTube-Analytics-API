@@ -6,6 +6,9 @@ import it.chewbecca.youtubeanalytics.client.YouTubeStudioClient;
 import it.chewbecca.youtubeanalytics.exception.YoutubeNotConnectedException;
 import it.chewbecca.youtubeanalytics.performance.PerformanceAdvisor;
 import it.chewbecca.youtubeanalytics.performance.VideoOptimizationService;
+import it.chewbecca.youtubeanalytics.performance.ChannelGrowthService;
+import it.chewbecca.youtubeanalytics.performance.GrowthChannelChanges;
+import it.chewbecca.youtubeanalytics.performance.TimedCaptionGrowthService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -33,6 +36,9 @@ public class GrowthHubCoordinator {
     private final PerformanceAdvisor advisor;
     private final VideoOptimizationService edits;
     private final CommunityManager community;
+    private final GrowthChannelChanges changes;
+    private final TimedCaptionGrowthService captions;
+    private final ChannelGrowthService growth;
     private final GrowthHubMemoryGuard memory;
     private final Clock clock;
     private final boolean dryRun;
@@ -46,9 +52,10 @@ public class GrowthHubCoordinator {
 
     public GrowthHubCoordinator(GrowthHubStore store,GrowthHubReportBuilder reports,PerformanceAdvisor advisor,
                                 VideoOptimizationService edits,CommunityManager community,GrowthHubMemoryGuard memory,
-                                Clock clock,@Value("${app.growth-hub.dry-run:true}") boolean dryRun) {
+                                Clock clock,@Value("${app.growth-hub.dry-run:true}") boolean dryRun,
+                                GrowthChannelChanges changes,TimedCaptionGrowthService captions,ChannelGrowthService growth) {
         this.store=store;this.reports=reports;this.advisor=advisor;this.edits=edits;
-        this.community=community;this.memory=memory;this.clock=clock;this.dryRun=dryRun;
+        this.community=community;this.memory=memory;this.clock=clock;this.dryRun=dryRun;this.changes=changes;this.captions=captions;this.growth=growth;
     }
 
     @PostConstruct void start() { worker.scheduleWithFixedDelay(this::safeTick,10,60,TimeUnit.SECONDS); }
@@ -136,7 +143,7 @@ public class GrowthHubCoordinator {
 
     static boolean supportsAction(String member,String kind) {
         if(member==null||kind==null)return false;
-        if("COMMENT_REPLY".equals(kind))return "matteo-galli".equals(member);
+        if(Set.of("COMMENT_REPLY","PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD").contains(kind))return "matteo-galli".equals(member);
         return Set.of("simone","matteo-galli","matteo-segalla","nicola").contains(member)
                 &&Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(kind);
     }
@@ -172,8 +179,95 @@ public class GrowthHubCoordinator {
         return store.stage(w,"matteo-galli",input);
     }
 
+    private void checkVideo(Week w,String member,String id) {
+        if(edits.hubCooldown(id))throw new ResponseStatusException(CONFLICT,"Video in osservazione per 14 giorni");
+        store.assertCanStage(w,member,"video:"+id);
+    }
+
+    public Task stageLinks(String weekId,String id,List<String> related,String reason) {
+        var w=openWeek(weekId);checkVideo(w,"nicola",id);
+        var draft=(VideoOptimizationService.Preview)growth.prepareLinks(id,related,List.of(),edits);
+        return stageDescription(w,"nicola",draft,"Aggiungi collegamenti a video correlati",reason);
+    }
+    public Task stageChapters(String weekId,String id,List<ChannelGrowthService.Chapter> chapters,String reason) {
+        var w=openWeek(weekId);checkVideo(w,"nicola",id);
+        var draft=(VideoOptimizationService.Preview)growth.prepareChapters(id,chapters,edits);
+        return stageDescription(w,"nicola",draft,"Aggiungi capitoli al video",reason);
+    }
+    private Task stageDescription(Week w,String member,VideoOptimizationService.Preview p,String title,String reason) {
+        return store.stage(w,member,new TaskInput("VIDEO_DESCRIPTION",p.videoId(),"video:"+p.videoId(),title,reason,p.previous(),p.options().getFirst(),p.id(),p.revision(),"A"));
+    }
+
+    public Task stagePlaylistCreate(String weekId,String title,String description,String privacy,String reason) {
+        var w=openWeek(weekId);
+        return stageChange(w,changes.prepareCreate(title,description,privacy),reason);
+    }
+    public Task stagePlaylistAdd(String weekId,String playlist,String video,String reason) {
+        var w=openWeek(weekId);
+        return stageChange(w,changes.prepareAdd(playlist,video),reason);
+    }
+    public Task stagePlaylistMove(String weekId,String playlist,String item,int position,String reason) {
+        var w=openWeek(weekId);
+        return stageChange(w,changes.prepareMove(playlist,item,position),reason);
+    }
+    public Task stageLocalization(String weekId,String id,String target,String source,String title,String description,String reason) {
+        var w=openWeek(weekId);checkVideo(w,"matteo-galli",id);
+        return stageChange(w,changes.prepareLocalization(id,target,source,title,description),reason);
+    }
+    public Task stageCaption(String weekId,String video,String sourceTrack,String language,String name,String vtt,String reason) {
+        var w=openWeek(weekId);checkVideo(w,"matteo-galli",video);
+        var p=captions.prepare(video,sourceTrack,language,name,vtt);
+        var payload=captions.detachForHub(p.id());
+        return store.stage(w,"matteo-galli",captionInput(p,reason),payload);
+    }
+    private Task stageChange(Week w,GrowthChannelChanges.Preview preview,String reason) {
+        var input=changeInput(preview,reason);
+        store.assertCanStage(w,"matteo-galli",input.key());
+        var payload=changes.detachForHub(preview.id());
+        return store.stage(w,"matteo-galli",input,payload);
+    }
+    private static String val(Map<String,Object> d,String k){return Objects.toString(d.get(k),"");}
+    static TaskInput changeInput(GrowthChannelChanges.Preview p,String reason) {
+        var d=p.data();
+        String target,key,title,before,after;
+        switch(p.action()) {
+            case "PLAYLIST_CREATE" -> {
+                target="channel";key="playlist-create:"+UUID.nameUUIDFromBytes(val(d,"title").strip().toLowerCase(Locale.ROOT).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                title="Crea playlist: "+val(d,"title");before="Playlist non presente";
+                after="Titolo: "+val(d,"title")+"\nVisibilità: "+val(d,"privacy")+"\nDescrizione:\n"+val(d,"description");
+            }
+            case "PLAYLIST_ADD" -> {
+                target=val(d,"playlistId");key="playlist:"+target;
+                title="Aggiungi video alla playlist";before="Playlist: "+val(d,"playlistTitle")+"\nVideo non presente: "+val(d,"videoTitle");
+                after="Playlist: "+val(d,"playlistTitle")+"\nAggiungi: "+val(d,"videoTitle")+"\nhttps://www.youtube.com/watch?v="+val(d,"videoId");
+            }
+            case "PLAYLIST_MOVE" -> {
+                target=val(d,"playlistId");key="playlist:"+target;
+                title="Riordina playlist";before="Playlist: "+val(d,"playlistTitle")+"\n"+val(d,"title")+" — posizione "+(Integer.parseInt(val(d,"previousPosition"))+1);
+                after="Playlist: "+val(d,"playlistTitle")+"\n"+val(d,"title")+" — posizione "+(Integer.parseInt(val(d,"position"))+1);
+            }
+            case "LOCALIZATION_ADD" -> {
+                target=val(d,"videoId");key="video:"+target;title="Traduci titolo e descrizione ("+val(d,"targetLanguage")+")";
+                before="Lingua originale: "+val(d,"sourceLanguage")+"\n"+val(d,"originalTitle")+"\n\n"+val(d,"originalDescription");
+                after="Lingua: "+val(d,"targetLanguage")+"\n"+val(d,"title")+"\n\n"+val(d,"description");
+            }
+            default -> throw new IllegalArgumentException("Azione non supportata");
+        }
+        if(title.length()>200)title=title.substring(0,200);
+        return new TaskInput(p.action(),target,key,title,reason,before,after,p.id(),1,null);
+    }
+    static TaskInput captionInput(TimedCaptionGrowthService.Preview p,String reason) {
+        return new TaskInput("CAPTION_ADD",p.videoId(),"video:"+p.videoId(),"Sottotitoli tradotti ("+p.language()+")",reason,
+                "Nuova traccia: "+p.name()+" ("+p.language()+") non presente. Traccia sorgente verificata: "+p.cueCount()+" segmenti.",
+                "Lingua: "+p.language()+"\nTraccia: "+p.name()+"\n\n"+p.vtt(),p.id(),1,null);
+    }
+    private static boolean sameApproval(Task t,TaskInput p) {
+        return Objects.equals(t.sourceId(),p.sourceId())&&Objects.equals(t.sourceRevision(),p.sourceRevision())
+                &&Objects.equals(t.kind(),p.kind())&&Objects.equals(t.targetId(),p.targetId())
+                &&Objects.equals(t.beforeText(),p.beforeText())&&Objects.equals(t.afterText(),p.afterText());
+    }
     private void execute(Task t) {
-        String state="UNKNOWN",code="UNCONFIRMED";
+        String state="UNKNOWN",code="UNCONFIRMED",providerId=null;
         try {
             var w=store.week(t.weekId());
             if(!w.channelId().equals(advisor.channel())) {
@@ -210,8 +304,26 @@ public class GrowthHubCoordinator {
                         default -> "FAILED";
                     };
                 }
+            }else if(supportsAction(t.memberId(),t.kind())&&Set.of("PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD").contains(t.kind())) {
+                Object result=null;
+                if("CAPTION_ADD".equals(t.kind())) {
+                    var d=store.executionPayload(t,TimedCaptionGrowthService.Draft.class);
+                    if(!w.channelId().equals(d.owner())||!sameApproval(t,captionInput(d.preview(),t.reason()))) {state="STALE";code="DRAFT_CHANGED";}
+                    else if(edits.hubCooldown(t.targetId())){state="STALE";code="COOLDOWN";}
+                    else result=captions.applyHub(d,dryRun);
+                } else {
+                    var d=store.executionPayload(t,GrowthChannelChanges.Draft.class);
+                    if(!w.channelId().equals(d.owner())||!sameApproval(t,changeInput(d.preview(),t.reason()))) {state="STALE";code="DRAFT_CHANGED";}
+                    else if("LOCALIZATION_ADD".equals(t.kind())&&edits.hubCooldown(t.targetId())){state="STALE";code="COOLDOWN";}
+                    else result=changes.applyHub(d,dryRun);
+                }
+                if(result instanceof Map<?,?> r) {
+                    code=Objects.toString(r.get("status"),"UNCONFIRMED");
+                    providerId=Objects.toString(r.containsKey("trackId")?r.get("trackId"):r.get("youtubeId"),null);
+                    state=switch(code){case "APPLIED","ACCEPTED" -> "APPLIED";case "DRY_RUN" -> "DRY_RUN";default -> "UNKNOWN";};
+                }
             }else {state="STALE";code="UNSUPPORTED_ACTION";}
-        }catch(RuntimeException e) {
+        }catch(RuntimeException|java.io.IOException e) {
             // Conservative: the downstream call may have reached YouTube. Human review, never automatic retry.
             log.warn("growth_hub_execute task={} exception={}",t.id(),e.getClass().getSimpleName());
             if(e instanceof YoutubeNotConnectedException) {
@@ -226,6 +338,6 @@ public class GrowthHubCoordinator {
                 state="UNKNOWN";code="MANUAL_REVIEW_REQUIRED";
             }
         }
-        store.finishTask(t,state,code);
+        store.finishTask(t,state,code,providerId);
     }
 }
