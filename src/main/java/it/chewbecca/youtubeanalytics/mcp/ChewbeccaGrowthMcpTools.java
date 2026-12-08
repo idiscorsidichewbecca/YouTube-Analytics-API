@@ -38,10 +38,10 @@ public class ChewbeccaGrowthMcpTools {
                     """, Map.of("from", text(), "to", text()), List.of(), READ,
                     args -> out(growth.seo(date(args,"from"), date(args,"to")))),
             tool.tool("chewbecca_growth_rank", DATA + """
-                    Classifica i video pubblici per ricavi stimati EUR, iscritti guadagnati o conversione iscritti.
+                    Classifica i video pubblici per ricavi stimati EUR, RPM, iscritti guadagnati o conversione iscritti.
                     Preferisci un confronto per formato. Per Shorts il denominatore è engaged views.
                     Leggi copertura e note: assenza di righe non è zero. Non attribuire causalità ai risultati.
-                    """, Map.of("metric", strings("REVENUE","SUBSCRIBERS","CONVERSION"), "format", format,
+                    """, Map.of("metric", strings("REVENUE","RPM","SUBSCRIBERS","CONVERSION"), "format", format,
                         "from", text(), "to", text(), "limit", integer()), List.of("metric"), READ,
                     args -> out(growth.rank(required(args,"metric"), Objects.toString(str(args,"format"),"ALL"),
                             date(args,"from"), date(args,"to"), num(args,"limit",20)))),
@@ -99,6 +99,12 @@ public class ChewbeccaGrowthMcpTools {
                     Continua con nextPageToken. Non modifica nulla.
                     """, Map.of("playlist_id",text(),"page_token",text()), List.of("playlist_id"), READ,
                     args -> out(changes.playlistItems(required(args,"playlist_id"),str(args,"page_token")))),
+            tool.tool("chewbecca_growth_playlist_suggestions", DATA + """
+                    Trova video lunghi pubblici pertinenti non ancora presenti nella playlist.
+                    Indica argomenti specifici (es. Ahsoka, Thrawn). Rileggi contenuto e approva
+                    ogni aggiunta; nessuna modifica automatica.
+                    """, Map.of("playlist_id",text(),"topics",array(text()),"limit",integer()), List.of("playlist_id","topics"), READ,
+                    args -> out(growth.playlistSuggestions(required(args,"playlist_id"),strings(args,"topics"),num(args,"limit",20),changes))),
             tool.tool("chewbecca_growth_prepare_playlist_create", DATA + """
                     Prepara creazione di una playlist tematica. Default private; usa public/unlisted
                     solo se richiesto. Mostra bozza e conferma esatta. Non crea ancora la playlist.
