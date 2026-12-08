@@ -7,11 +7,14 @@ import static it.chewbecca.youtubeanalytics.growthhub.GrowthHubStore.Schedule;
 
 class GrowthHubCoordinatorTest {
     @Test void rolePolicyAllowsOnlyExecutableAssignedActions() {
-        for(String member:java.util.List.of("simone","matteo-galli","matteo-segalla","nicola","filippo"))
+        for(String member:java.util.List.of("simone","matteo-galli","matteo-segalla","nicola"))
             assertThat(GrowthHubCoordinator.supportsAction(member,"VIDEO_DESCRIPTION")).isTrue();
         assertThat(GrowthHubCoordinator.supportsAction("matteo-galli","COMMENT_REPLY")).isTrue();
         assertThat(GrowthHubCoordinator.supportsAction("pietro","COMMENT_REPLY")).isFalse();
         assertThat(GrowthHubCoordinator.supportsAction("pietro","VIDEO_TITLE")).isFalse();
+        assertThat(GrowthHubCoordinator.supportsAction("filippo","VIDEO_TITLE")).isFalse();
+        assertThat(GrowthHubCoordinator.supportsAction("filippo","VIDEO_DESCRIPTION")).isFalse();
+        assertThat(GrowthHubCoordinator.supportsAction("filippo","COMMENT_REPLY")).isFalse();
         assertThat(GrowthHubCoordinator.supportsAction("nicola","MANUAL")).isFalse();
     }
     @Test void defaultScheduleUsesRomeAndNextDayExecution() {
