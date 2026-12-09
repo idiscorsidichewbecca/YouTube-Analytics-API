@@ -22,6 +22,8 @@ public class ShortDraft {
     private Instant publishAt;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
+    @Column(name = "source_hash", length = 64)
+    private String sourceHash;
     @Column(name = "youtube_video_id", length = 100)
     private String youtubeVideoId;
     @Column(name = "made_for_kids", nullable = false)
@@ -70,6 +72,8 @@ public class ShortDraft {
         this.batchPosition = position;
         this.batchFilename = filename;
     }
+
+    void bindSourceHash(String hash) { this.sourceHash = hash; }
 
     void bindBatchFile(String fileId) { this.batchFileId = fileId; }
 

@@ -193,7 +193,7 @@ public class ShortPublishingService {
             throw new IllegalArgumentException("Titolo max 100 caratteri e descrizione max 5000");
         }
         boolean kids = current.isMadeForKids();
-        reserveUpload(current, title, description, when, kids, fileId);
+        reserveUpload(current, title, description, when, kids, fileId, fingerprint(video));
         try {
             String youtubeId = upload.schedule(video, title, description, when, kids);
             return transactions.execute(status -> {
@@ -212,10 +212,19 @@ public class ShortPublishingService {
         }
     }
 
+    static String fingerprint(MultipartFile video) {
+        try(var in=video.getInputStream()){
+            var digest=java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buffer=new byte[65536];int read;
+            while((read=in.read(buffer))!=-1)if(read>0)digest.update(buffer,0,read);
+            return java.util.HexFormat.of().formatHex(digest.digest());
+        }catch(java.io.IOException|java.security.NoSuchAlgorithmException e){throw new IllegalArgumentException("File non leggibile",e);}
+    }
+
     // Render runs one instance. Hold the lock until the reservation is committed
     // so another confirmation sees it, including while the upload is in progress.
     private synchronized void reserveUpload(ShortDraft current, String title, String description,
-                                            Instant when, boolean kids, String fileId) {
+                                            Instant when, boolean kids, String fileId, String sourceHash) {
         String id = current.getId();
         Instant now = clock.instant();
         validatePublishAt(when, now);
@@ -234,6 +243,7 @@ public class ShortPublishingService {
             ShortDraft toUpload = getDraft(id);
             toUpload.startUpload(title, description, when, kids);
             if (fileId != null) toUpload.bindBatchFile(fileId);
+            toUpload.bindSourceHash(sourceHash);
             drafts.saveAndFlush(toUpload);
         });
     }

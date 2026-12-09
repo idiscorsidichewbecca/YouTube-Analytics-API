@@ -131,6 +131,23 @@ public class ChannelGrowthService {
                         "Ricavi in EUR; non includono necessariamente commissioni Shopping. Nessuna causalità implicita."));
     }
 
+    /** Unbiased page of observed long-video conversion inputs, not a top-ranked sample. */
+    public Object topicInputs(LocalDate from,LocalDate to,int page,int size){
+        if(page<0||page>100||size<1||size>100)throw new IllegalArgumentException("Pagina non valida");
+        var p=period(from,to);
+        var all=videos("VIDEO",p.to()).stream().sorted(Comparator.comparing(VideoMetadata::videoId)).toList();
+        var slice=all.stream().skip((long)page*size).limit(size).toList();
+        var performance=analytics.getAllVideoPerformance(slice.stream().map(VideoMetadata::videoId).toList(),p.from(),p.to());
+        var rows=new ArrayList<Map<String,Object>>();
+        for(var v:slice){
+            var m=performance.get(v.videoId());
+            if(m==null||m.views()<=0)continue;
+            rows.add(Map.of("videoId",v.videoId(),"title",v.title(),"publishedAt",v.publishedAt().toString(),"views",m.views(),"subscribersGained",m.subscribersGained()));
+        }
+        return Map.of("period",p,"eligibleVideos",all.size(),"scanned",slice.size(),"observed",rows.size(),
+            "items",rows,"page",page,"hasNext",(long)(page+1)*size<all.size(),"note","Video lunghi pubblici con views positive; righe mancanti/zero escluse. Aggrega per un solo tema a video con somma iscritti / somma views * 1000, mai media dei rapporti.");
+    }
+
     public Object evergreen(String format, LocalDate to, int n) {
         limit(n);
         var recent = period(to == null ? null : to.minusDays(27), to);

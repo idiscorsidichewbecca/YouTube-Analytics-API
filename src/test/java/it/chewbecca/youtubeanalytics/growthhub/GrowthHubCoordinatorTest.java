@@ -6,6 +6,19 @@ import static org.assertj.core.api.Assertions.*;
 import static it.chewbecca.youtubeanalytics.growthhub.GrowthHubStore.Schedule;
 
 class GrowthHubCoordinatorTest {
+    @Test void instagramOperationsHaveExplicitOwners() {
+        for(String kind:java.util.List.of("IG_COMMENT_REPLY","IG_COMMENT_HIDE","IG_CAPTION_EDIT")){
+            for(String member:java.util.List.of("simone","matteo-galli","filippo","pietro","nicola","matteo-segalla")){
+                assertThat(GrowthHubCoordinator.supportsAction(member,kind))
+                    .isEqualTo(kind.equals("IG_CAPTION_EDIT")?member.equals("simone"):member.equals("matteo-galli"));
+            }
+        }
+        var hide=new GrowthHubInstagram.Draft("draft","12345","12346","12347","HIDE","spam","Nascondi questo commento (senza eliminarlo)");
+        var input=GrowthHubCoordinator.instagramInput(hide,"Spam verificato");
+        assertThat(input.kind()).isEqualTo("IG_COMMENT_HIDE");
+        assertThat(input.targetId()).isEqualTo("12347");
+        assertThat(input.key()).isEqualTo("ig-comment:12347");
+    }
     @Test void rolePolicyAllowsOnlyExecutableAssignedActions() {
         for(String member:java.util.List.of("simone","matteo-galli","matteo-segalla","nicola"))
             assertThat(GrowthHubCoordinator.supportsAction(member,"VIDEO_DESCRIPTION")).isTrue();
