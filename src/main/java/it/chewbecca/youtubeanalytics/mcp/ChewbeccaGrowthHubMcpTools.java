@@ -70,7 +70,7 @@ public class ChewbeccaGrowthHubMcpTools {
                 Galli: performance; Segalla: monetizzazione; Nicola: SEO; Simone: metadati di contenuti già caricati;
                 Filippo usa esclusivamente il tool di staging copertine; Pietro è di sola consulenza. Nessuna immagine o MP4 in questo tool.
                 Prima usa metriche, contesto e storico del video per verificare pertinenza e cooldown.
-                Massimo 10 proposte a persona, anche considerando quelle ancora attive delle settimane passate.
+                Massimo 15 proposte a persona, anche considerando quelle ancora attive delle settimane passate.
                 Se una proposta è scaduta, riproponila soltanto se nuovi dati giustificano un nuovo intervento.
                 Per TITLE genera tre alternative distinte e indica una sola scelta A/B/C. Per DESCRIPTION
                 fornisci un testo completo e scelta A; mantieni link e capitoli esistenti. Non fare supposizioni.
