@@ -150,6 +150,7 @@ public class GrowthHubCoordinator {
 
     static boolean supportsAction(String member,String kind) {
         if(member==null||kind==null)return false;
+        if("IG_CAPTION_EDIT".equals(kind))return "simone".equals(member);
         if(Set.of("IG_COMMENT_REPLY","IG_COMMENT_HIDE").contains(kind))return "matteo-galli".equals(member);
         if("VIDEO_THUMBNAIL".equals(kind))return "filippo".equals(member);
         if(Set.of("COMMENT_REPLY","PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD").contains(kind))return "matteo-galli".equals(member);
@@ -206,6 +207,15 @@ public class GrowthHubCoordinator {
         store.assertCanStage(w,"matteo-galli","ig-comment:"+comment);
         var draft=instagram.prepare(media,comment,action,reply);
         return store.stage(w,"matteo-galli",instagramInput(draft,reason),draft);
+    }
+    public Task stageInstagramCaption(String weekId,String job,String caption,String reason) {
+        var w=openWeek(weekId);
+        store.assertCanStage(w,"simone","ig-caption:"+job);
+        var draft=instagram.prepareCaption(job,caption,w.executeAt());
+        return store.stage(w,"simone",instagramCaptionInput(draft,reason),draft);
+    }
+    static TaskInput instagramCaptionInput(GrowthHubInstagram.CaptionDraft d,String reason) {
+        return new TaskInput("IG_CAPTION_EDIT",d.jobId(),"ig-caption:"+d.jobId(),"Caption Reel Instagram",reason,d.before(),d.after(),d.id(),1,null);
     }
     static TaskInput instagramInput(GrowthHubInstagram.Draft d,String reason) {
         boolean hide="HIDE".equals(d.action());
@@ -339,6 +349,14 @@ public class GrowthHubCoordinator {
                         case "UNKNOWN","NO_OUTCOME" -> "UNKNOWN";
                         default -> "FAILED";
                     };
+                }
+            }else if(supportsAction(t.memberId(),t.kind())&&"IG_CAPTION_EDIT".equals(t.kind())) {
+                var d=store.executionPayload(t,GrowthHubInstagram.CaptionDraft.class);
+                if(!sameApproval(t,instagramCaptionInput(d,t.reason()))){state="STALE";code="DRAFT_CHANGED";}
+                else {
+                    var r=instagram.applyCaption(d,dryRun);code=Objects.toString(r.get("status"),"UNCONFIRMED");
+                    providerId=Objects.toString(r.get("providerId"),null);
+                    state=switch(code){case "APPLIED" -> "APPLIED";case "DRY_RUN" -> "DRY_RUN";case "STALE" -> "STALE";default -> "UNKNOWN";};
                 }
             }else if(supportsAction(t.memberId(),t.kind())&&Set.of("IG_COMMENT_REPLY","IG_COMMENT_HIDE").contains(t.kind())) {
                 var d=store.executionPayload(t,GrowthHubInstagram.Draft.class);
