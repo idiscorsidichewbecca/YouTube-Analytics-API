@@ -74,8 +74,8 @@ class InstagramReelWorker {
     private void prepare(InstagramReelSchedule.Job job) {
         if (db.update("""
                 UPDATE ig_reel_schedule SET state='PREPARING',next_attempt_at=?,attempts=attempts+1
-                WHERE id=? AND state IN ('SCHEDULED','PREPARING') AND next_attempt_at<=?
-                """, now().plusMinutes(5), job.id(), now()) != 1) return;
+                WHERE id=? AND state IN ('SCHEDULED','PREPARING') AND next_attempt_at<=? AND caption=?
+                """, now().plusMinutes(5), job.id(), now(), job.caption()) != 1) return;
         try {
             graph.requirePublishingConnection(job.account());
             String source = url + job.key() + "/";
