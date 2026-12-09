@@ -10,7 +10,18 @@ This module uses an independent PostgreSQL database, while the existing applicat
 - `APP_GROWTH_HUB_DRY_RUN=true`: safe default; does not perform external writes. Existing community/performance dry-run switches also apply.
 - Schema: `src/main/resources/growth-hub/V1__weekly_hub.sql` is applied separately to the dedicated database by its owner, not to the existing H2 Flyway schema. Apply `V2__proposal_lifecycle.sql` separately before deploying the mobile app (dedicated Neon database only).
 
-Default admin schedule: Sunday 15:00, next day 07:00, Europe/Rome. Initially disabled until admin enables it. A change to the schedule affects future weeks; an existing week's execution deadline remains fixed. A missed report can be collected later the scheduled day; it is not replayed automatically on another day.
+Default admin schedule: Sunday 15:00, next day 07:00, Europe/Rome. Initially disabled until admin enables it. A change to the schedule affects future weeks; an existing week's execution deadline remains fixed. A missed report can be collected until the original execution deadline. An interrupted or failed report has its outcome recorded for the safety pause.
+
+## Automation health and API budget
+
+Apply [growth-hub-v8.sql](growth-hub-v8.sql) to the dedicated PostgreSQL database before deploying this version. The migration is additive. The separate H2 database is unaffected.
+
+- The Hub counts application requests before sending them. The YouTube Data API, Analytics, Reporting, search and upload have separate counters. The day resets at midnight in America/Los_Angeles. Approved executions and API writes can use the Data API and Analytics reserves.
+- Default local ceilings are 4,000 Data units (1,000 reserved), 450 Analytics requests (75 reserved), 160 Reporting requests, 25 search requests and 25 upload initiations. These are starting settings for this deployment. Adjust `GROWTH_HUB_DATA_UNITS`, `GROWTH_HUB_DATA_RESERVE`, `GROWTH_HUB_ANALYTICS_REQUESTS`, `GROWTH_HUB_ANALYTICS_RESERVE`, `GROWTH_HUB_REPORTING_REQUESTS`, `GROWTH_HUB_SEARCH_REQUESTS` and `GROWTH_HUB_UPLOAD_REQUESTS` after comparing measured application use with the project's actual allocations and other clients. The panel shows application use, not the Google Cloud project's aggregate consumption.
+- A local quota deferral is not a failed run. The report can resume before the week's existing execution deadline. An approved action rejected locally before dispatch remains approved and is retried after reset where the provider draft is still safely reusable.
+- Three consecutive failed report runs or three failed execution batches trigger a persistent pause for new scheduled Growth Hub collections and applications. Successful runs reset the series for their phase. A dry run and local quota wait do not reset or increment the failure series. Admin can remove the pause explicitly. In-flight provider calls may complete.
+- The admin state and `chewbecca_hub_status` expose `schedulingAllowed`, `automationHealth` and `apiBudget`. Any externally managed Growth Hub schedule should check `schedulingAllowed` before doing work and stop when it is false. Changing or resuming this app's scheduler does not edit those schedules.
+- The weekly approval schedule is independent from any future discovery job that runs every two days. The daily budget still applies on heavy collection days.
 
 ## Frontend REST contract
 
@@ -25,6 +36,8 @@ React + TypeScript + Vite dashboard: open `/hub/`. The build is embedded in the 
 | GET | /admin/growth-hub/members | existing admin |
 | GET | /admin/growth-hub/members/{id}/overview | existing admin, read-only |
 | PUT | /admin/growth-hub/schedule | existing admin + X-Growth-Admin: true |
+| POST | /admin/growth-hub/automation/resume | existing admin + X-Growth-Admin: true |
+| POST | /growth-hub/admin/automation/resume | Hub admin session |
 | POST | /growth-hub/session/login | username and password |
 | POST | /growth-hub/session/password | limited first-login token |
 | POST | /growth-hub/session/logout | session token |

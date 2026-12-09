@@ -153,11 +153,13 @@ public class CommunityManager {
     }
 
     /** Internal scheduler only; caller verifies authenticated approval of the exact one-item draft. */
-    public PublishResult publishDashboardApproved(String id, int revision, String exactReply, boolean simulate) {
+    public PublishResult publishDashboardApproved(String id, int revision, String exactReply, boolean simulate, boolean retryAfterQuota) {
         var batch = preview(id);
-        if (batch.revision() != revision || batch.items().size() != 1) throw new IllegalStateException("Bozza commento modificata");
+        if (batch.items().size() != 1) throw new IllegalStateException("Bozza commento modificata");
         var item = batch.items().getFirst();
-        if (!"DRAFT".equals(item.status()) || !Objects.equals(item.reply(), exactReply))
+        boolean fresh = batch.revision() == revision && "DRAFT".equals(item.status());
+        boolean resuming = retryAfterQuota && batch.revision() == revision + 1 && "APPROVED".equals(item.status());
+        if ((!fresh && !resuming) || !Objects.equals(item.reply(), exactReply))
             throw new IllegalStateException("Risposta diversa da quella approvata");
         var thread = requireThread(channel(), item.threadId());
         var original = thread.root().id().equals(item.commentId()) ? thread.root() : youtube.replies(thread, true).stream()
@@ -168,7 +170,7 @@ public class CommunityManager {
             return new PublishResult(batch, List.of(new Outcome(1, "ALREADY_REPLIED", null)), simulate || dryRun, false);
         if (simulate || dryRun) return new PublishResult(batch, List.of(new Outcome(1, "WOULD_PUBLISH", null)), true, false);
         tokens.requireForceSslScope();
-        var approved = repository.revise(channel(), id, revision, List.of(new Edit(item.number(), "APPROVE", null)));
+        var approved = resuming ? batch : repository.revise(channel(), id, revision, List.of(new Edit(item.number(), "APPROVE", null)));
         return publishApproved(id, approved.revision(), null, false, true);
     }
 

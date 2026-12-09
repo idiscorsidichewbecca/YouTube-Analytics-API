@@ -73,7 +73,7 @@ public class GrowthHubStore {
     public record Task(String id,String weekId,String memberId,String kind,String targetId,String title,String reason,
                        String beforeText,String afterText,String sourceId,Integer sourceRevision,String sourceChoice,
                        String status,int revision,OffsetDateTime decidedAt,OffsetDateTime executionStartedAt,OffsetDateTime completedAt,String resultCode,
-                       OffsetDateTime createdAt,OffsetDateTime expiresAt,OffsetDateTime executionDueAt) {
+                       OffsetDateTime createdAt,OffsetDateTime expiresAt,OffsetDateTime executionDueAt,OffsetDateTime executionRetryAt) {
         @JsonProperty("feedback")
         public GrowthHubTaskFeedback feedback() {
             return GrowthHubTaskFeedback.of(kind,status,decidedAt,resultCode);
@@ -100,7 +100,8 @@ public class GrowthHubStore {
                 r.getString("after_text"),r.getString("source_id"),r.getObject("source_revision",Integer.class),
                 r.getString("source_choice"),r.getString("status"),r.getInt("revision"),
                 r.getObject("decided_at",OffsetDateTime.class),r.getObject("execution_started_at",OffsetDateTime.class),r.getObject("completed_at",OffsetDateTime.class),r.getString("result_code"),
-                r.getObject("created_at",OffsetDateTime.class),r.getObject("expires_at",OffsetDateTime.class),r.getObject("execution_due_at",OffsetDateTime.class));
+                r.getObject("created_at",OffsetDateTime.class),r.getObject("expires_at",OffsetDateTime.class),
+                r.getObject("execution_due_at",OffsetDateTime.class),r.getObject("execution_retry_at",OffsetDateTime.class));
     }
     private Report report(java.sql.ResultSet r,int i) throws java.sql.SQLException {
         try {
@@ -314,13 +315,89 @@ public class GrowthHubStore {
         return schedule();
     }
 
-    public Optional<Week> startWeek(LocalDate key,OffsetDateTime scheduled,OffsetDateTime execute,String channel) {
-        String id=uuid();
-        int n=db.update("""
-                insert into gh_week(id,week_start,scheduled_at,execute_at,status,channel_id,expires_at)
-                values(?,?,?,?,'GENERATING',?,?) on conflict(week_start) do nothing
-                """,id,key,scheduled,execute,channel,scheduled.plusDays(28));
-        return n==1?Optional.of(week(id)):Optional.empty();
+    public record AutomationHealth(String job, int consecutiveFailures, String lastOutcome, String lastCode,
+                                   OffsetDateTime lastRunAt, OffsetDateTime blockedAt) {}
+
+    public List<AutomationHealth> automationHealth() {
+        return db.query("""
+                select * from gh_automation_health order by job
+                """, (r, i) -> new AutomationHealth(r.getString("job"), r.getInt("consecutive_failures"),
+                r.getString("last_outcome"), r.getString("last_code"), r.getObject("last_run_at", OffsetDateTime.class),
+                r.getObject("blocked_at", OffsetDateTime.class)));
+    }
+
+    boolean schedulingAllowed() {
+        return Boolean.TRUE.equals(db.queryForObject("""
+                select enabled and not exists(select 1 from gh_automation_health where blocked_at is not null)
+                from gh_schedule where id=1
+                """, Boolean.class));
+    }
+
+    public void resumeAutomation() {
+        db.update("update gh_automation_health set consecutive_failures=0, blocked_at=null");
+    }
+
+    boolean reserveApiBudget(LocalDate day, String bucket, int units, int limit) {
+        return db.update("""
+                insert into gh_api_usage(quota_day,bucket,used)
+                select ?,?,? where cast(? as integer)<=?
+                on conflict(quota_day,bucket) do update set used=gh_api_usage.used+excluded.used
+                where gh_api_usage.used+excluded.used<=?
+                """, day, bucket, units, units, limit, limit) == 1;
+    }
+
+    Map<String, Integer> apiUsage(LocalDate day) {
+        return db.query("select bucket,used from gh_api_usage where quota_day=?", rs -> {
+            var usage = new HashMap<String, Integer>();
+            while (rs.next()) usage.put(rs.getString(1), rs.getInt(2));
+            return usage;
+        }, day);
+    }
+
+    void recordAutomationRun(String job, OffsetDateTime slot, String outcome, String code) {
+        var time = now();
+        db.update("""
+                update gh_automation_health set
+                    consecutive_failures=case when ?='FAILED' then least(3,consecutive_failures+1)
+                                              when ?='SUCCEEDED' then 0 else consecutive_failures end,
+                    blocked_at=case when ?='FAILED' and consecutive_failures>=2 then cast(? as timestamptz) else null end,
+                    last_slot=?, last_outcome=?, last_code=?, last_run_at=?
+                where job=? and blocked_at is null and (last_slot is null or last_slot<?)
+                """, outcome, outcome, outcome, time, slot, outcome, code, time, job, slot);
+    }
+
+    void recordDeferredReport(String weekId, OffsetDateTime slot, OffsetDateTime retryAt) {
+        tx.executeWithoutResult(t -> {
+            int updated = db.update("""
+                    update gh_week set report_started_at=null,report_retry_at=? where id=? and status='GENERATING'
+                    """, retryAt, weekId);
+            if (updated == 1) {
+                db.update("""
+                        update gh_automation_health set last_outcome='DEFERRED',last_code='API_BUDGET',last_run_at=?
+                        where job='REPORT' and blocked_at is null and (last_slot is null or last_slot<?)
+                        """, now(), slot);
+            }
+        });
+    }
+
+    Optional<OffsetDateTime> reportRetryAt(LocalDate key) {
+        return db.query("""
+                select report_retry_at from gh_week where week_start=? and report_retry_at is not null
+                """, (r, i) -> r.getObject(1, OffsetDateTime.class), key).stream().findFirst();
+    }
+
+    public Optional<Week> startWeek(LocalDate key, OffsetDateTime scheduled, OffsetDateTime execute, String channel) {
+        var rows = db.query("""
+                insert into gh_week(id,week_start,scheduled_at,execute_at,status,channel_id,expires_at,report_started_at)
+                select ?,?,?,?,'GENERATING',?,?,?
+                where exists(select 1 from gh_schedule where id=1 and enabled)
+                    and not exists(select 1 from gh_automation_health where blocked_at is not null)
+                on conflict(week_start) do update set report_started_at=excluded.report_started_at,report_retry_at=null
+                where gh_week.status='GENERATING' and gh_week.report_retry_at<=excluded.report_started_at
+                    and gh_week.channel_id=excluded.channel_id and gh_week.execute_at>excluded.report_started_at
+                returning *
+                """, GrowthHubStore::week, uuid(), key, scheduled, execute, channel, scheduled.plusDays(28), now());
+        return rows.stream().findFirst();
     }
     public Week week(String id) {
         return one(db.query("select * from gh_week where id=? and expires_at>?",GrowthHubStore::week,id,now()),"Settimana non disponibile");
@@ -328,9 +405,24 @@ public class GrowthHubStore {
     public List<Week> weeks() {
         return db.query("select * from gh_week where expires_at>? order by week_start desc limit 4",GrowthHubStore::week,now());
     }
-    public void finishWeek(String id,String status) {
-        db.update("update gh_week set status=?,finished_at=? where id=? and status='GENERATING'",status,now(),id);
+    public void finishWeek(Week week, String status, String code) {
+        tx.executeWithoutResult(t -> {
+            if (db.update("""
+                    update gh_week set status=?,finished_at=?,report_retry_at=null where id=? and status='GENERATING'
+                    """, status, now(), week.id()) == 1) {
+                recordAutomationRun("REPORT", week.scheduledAt(), "FAILED".equals(status) ? "FAILED" : "SUCCEEDED", code);
+            }
+        });
     }
+
+    Map<String, String> reportStatuses(String weekId) {
+        return db.query("select member_id,status from gh_report where week_id=?", rs -> {
+            var statuses = new HashMap<String, String>();
+            while (rs.next()) statuses.put(rs.getString(1), rs.getString(2));
+            return statuses;
+        }, weekId);
+    }
+
     public void saveReport(Week week,String member,String status,String title,String summary,Object evidence,List<TaskInput> tasks) {
         String serialized;
         try { serialized=json.writeValueAsString(evidence); } catch(Exception e) { throw new IllegalArgumentException("Report non serializzabile",e); }
@@ -388,7 +480,7 @@ public class GrowthHubStore {
                 where t.member_id=? and w.expires_at>? and t.kind<>'MANUAL' and (
                     (t.status='PENDING' and t.expires_at>?) or t.status='EXECUTING'
                     or (t.status='APPROVED' and ((t.kind='MANUAL' and t.expires_at>?)
-                         or (t.kind<>'MANUAL' and t.execution_due_at>?))))
+                         or (t.kind<>'MANUAL' and greatest(t.execution_due_at,t.execution_retry_at)>?))))
                 """,Integer.class,member,now(),now(),now(),now().minusHours(24));
         return count==null?0:count;
     }
@@ -408,7 +500,7 @@ public class GrowthHubStore {
                     t.status='UNKNOWN' or (t.status='PENDING' and t.expires_at>?) or t.status='EXECUTING'
                     or (t.kind<>'COMMENT_REPLY' and t.kind<>'MANUAL' and t.status='APPLIED' and t.completed_at>?)
                     or (t.status='APPROVED' and ((t.kind='MANUAL' and t.expires_at>?)
-                        or (t.kind<>'MANUAL' and t.execution_due_at>?))))
+                        or (t.kind<>'MANUAL' and greatest(t.execution_due_at,t.execution_retry_at)>?))))
                 """,Integer.class,key,now(),now(),now().minusDays(14),now(),now().minusHours(24));
         return active==null||active==0;
     }
@@ -573,7 +665,7 @@ public class GrowthHubStore {
                 if(!due.plusHours(24).isBefore(week.expiresAt()))
                     throw new ResponseStatusException(CONFLICT,"Finestra residua insufficiente; richiedi una nuova proposta");
             }
-            db.update("update gh_task set status=?,revision=revision+1,decided_at=?,decided_by=?,completed_at=?,execution_due_at=? where id=? and revision=?",
+            db.update("update gh_task set status=?,revision=revision+1,decided_at=?,decided_by=?,completed_at=?,execution_due_at=?,execution_retry_at=null where id=? and revision=?",
                     decision,"DONE".equals(decision)?task.decidedAt():time,member.id(),"DONE".equals(decision)?time:null,due,id,revision);
             if(approvedHash!=null){
                 db.update("update gh_task set source_choice=?,after_text=? where id=?",choice,approvedHash,id);
@@ -595,9 +687,9 @@ public class GrowthHubStore {
 
     public OffsetDateTime nextDue() {
         return db.queryForObject("""
-                select min(t.execution_due_at) from gh_task t join gh_week w on w.id=t.week_id
+                select min(greatest(t.execution_due_at,t.execution_retry_at)) from gh_task t join gh_week w on w.id=t.week_id
                 join gh_member m on m.id=t.member_id where t.status='APPROVED' and t.kind<>'MANUAL'
-                and m.active=true and w.expires_at>? and t.execution_due_at>? and w.status in ('READY','PARTIAL')
+                and m.active=true and w.expires_at>? and greatest(t.execution_due_at,t.execution_retry_at)>? and w.status in ('READY','PARTIAL')
                 """,OffsetDateTime.class,now(),now().minusHours(24));
     }
 
@@ -606,9 +698,12 @@ public class GrowthHubStore {
             var rows=db.query("""
                     select t.* from gh_task t join gh_week w on w.id=t.week_id join gh_member m on m.id=t.member_id
                     where t.status='APPROVED' and t.kind<>'MANUAL' and m.active=true
-                    and t.decided_by=t.member_id and t.decided_at<t.execution_due_at and t.execution_due_at<=?
-                    and t.execution_due_at>? and w.expires_at>? and w.status in ('READY','PARTIAL')
-                    order by t.execution_due_at,t.created_at,t.id limit 1 for update of t skip locked
+                    and t.decided_by=t.member_id and t.decided_at<t.execution_due_at
+                    and greatest(t.execution_due_at,t.execution_retry_at)<=?
+                    and exists(select 1 from gh_schedule where id=1 and enabled)
+                    and not exists(select 1 from gh_automation_health where blocked_at is not null)
+                    and greatest(t.execution_due_at,t.execution_retry_at)>? and w.expires_at>? and w.status in ('READY','PARTIAL')
+                    order by greatest(t.execution_due_at,t.execution_retry_at),t.created_at,t.id limit 1 for update of t skip locked
                     """,GrowthHubStore::task,now(),now().minusHours(24),now());
             if(rows.isEmpty())return Optional.empty();
             var t=rows.getFirst();
@@ -622,7 +717,7 @@ public class GrowthHubStore {
     public void finishTask(Task t,String state,String code,String providerId) {
         if(!Set.of("APPLIED","DRY_RUN","STALE","FAILED","UNKNOWN").contains(state))throw new IllegalArgumentException("Stato finale non valido");
         tx.executeWithoutResult(s->{
-            int n=db.update("update gh_task set status=?,result_code=?,provider_result_id=?,completed_at=?,revision=revision+1 where id=? and status='EXECUTING' and revision=?",
+            int n=db.update("update gh_task set status=?,result_code=?,provider_result_id=?,completed_at=?,execution_retry_at=null,revision=revision+1 where id=? and status='EXECUTING' and revision=?",
                     state,code,providerId,now(),t.id(),t.revision());
             if(n==1){
                 if("VIDEO_THUMBNAIL".equals(t.kind())&&"APPLIED".equals(state))db.update("delete from gh_thumbnail_image where task_id=?",t.id());
@@ -630,6 +725,36 @@ public class GrowthHubStore {
                 if("APPLIED".equals(state))db.update("update gh_week set expires_at=greatest(expires_at,?) where id=?",now().plusDays(28),t.weekId());
             }
         });
+    }
+
+    void deferTask(Task task, OffsetDateTime retryAt) {
+        tx.executeWithoutResult(t -> {
+            int updated = db.update("""
+                    update gh_task set status='APPROVED',result_code='API_BUDGET',execution_retry_at=?,
+                        execution_started_at=null,revision=revision+1
+                    where id=? and status='EXECUTING' and revision=?
+                    """, retryAt, task.id(), task.revision());
+            if (updated == 1) audit(findTask(task.id()), task.memberId(), "API_BUDGET");
+        });
+    }
+
+    void observeCompletedBatches() {
+        record Batch(OffsetDateTime slot, boolean active, boolean failed, boolean applied) {}
+        var batches = db.query("""
+                select execution_due_at, bool_or(status in ('APPROVED','EXECUTING')) as active,
+                       bool_or(status in ('FAILED','UNKNOWN')) as failed, bool_or(status='APPLIED') as applied
+                from gh_task cross join gh_automation_health
+                where job='EXECUTION' and blocked_at is null and execution_due_at>=observed_after
+                    and (last_slot is null or execution_due_at>last_slot) and execution_due_at<=?
+                group by execution_due_at
+                order by execution_due_at
+                """, (r, i) -> new Batch(r.getObject(1, OffsetDateTime.class), r.getBoolean(2), r.getBoolean(3), r.getBoolean(4)), now());
+        for (var batch : batches) {
+            if (batch.active()) break;
+            recordAutomationRun("EXECUTION", batch.slot(),
+                    batch.failed() ? "FAILED" : batch.applied() ? "SUCCEEDED" : "SKIPPED",
+                    batch.failed() ? "BATCH_INCOMPLETE" : null);
+        }
     }
 
     // Only the isolated Hub database is affected. Uncertain writes are never automatically replayed.
@@ -644,7 +769,7 @@ public class GrowthHubStore {
             var expired=db.query("""
                     update gh_task set status='EXPIRED',result_code='WINDOW_EXPIRED',completed_at=?,revision=revision+1
                     where ((status='PENDING' or (status='APPROVED' and kind='MANUAL')) and expires_at<=?)
-                    or (status='APPROVED' and kind<>'MANUAL' and execution_due_at<=?) returning *
+                    or (status='APPROVED' and kind<>'MANUAL' and greatest(execution_due_at,execution_retry_at)<=?) returning *
                     """,GrowthHubStore::task,time,time,time.minusHours(24));
             expired.forEach(task->{
                 audit(task,task.memberId(),"EXPIRED");
@@ -655,7 +780,20 @@ public class GrowthHubStore {
 
     public void maintenance() {
         recoverExecution();
-        db.update("update gh_week set status='FAILED',finished_at=? where status='GENERATING' and created_at<?",now(),now().minusHours(2));
-        db.update("delete from gh_week where expires_at<=?",now());
+        var time = now();
+        tx.executeWithoutResult(t -> {
+            var interrupted = db.query("""
+                    update gh_week set status='FAILED',finished_at=?
+                    where status='GENERATING' and report_retry_at is null
+                        and coalesce(report_started_at,created_at)<? returning *
+                    """, GrowthHubStore::week, time, time.minusHours(2));
+            for (var week : interrupted) recordAutomationRun("REPORT", week.scheduledAt(), "FAILED", "INTERRUPTED");
+            db.update("""
+                    update gh_week set status='PARTIAL',finished_at=?,report_retry_at=null
+                    where status='GENERATING' and report_retry_at is not null and execute_at<=?
+                    """, time, time);
+            db.update("delete from gh_week where expires_at<=?", time);
+            db.update("delete from gh_api_usage where quota_day<?", time.toLocalDate().minusDays(45));
+        });
     }
 }

@@ -39,6 +39,10 @@ public class GrowthHubLoginController {
     public ResponseEntity<?> status(@RequestHeader(value="X-Growth-Token",required=false) String token) {
         store.requireHubAdmin(token);return response(coordinator.status());
     }
+    @PostMapping("/admin/automation/resume")
+    public ResponseEntity<?> resumeAutomation(@RequestHeader(value="X-Growth-Token",required=false) String token) {
+        store.requireHubAdmin(token);return response(coordinator.resumeAutomation());
+    }
     @GetMapping("/admin/members")
     public ResponseEntity<?> members(@RequestHeader(value="X-Growth-Token",required=false) String token) {
         store.requireHubAdmin(token);return response(store.members());

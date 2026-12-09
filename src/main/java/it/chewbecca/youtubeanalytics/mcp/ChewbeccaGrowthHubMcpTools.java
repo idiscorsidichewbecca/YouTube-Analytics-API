@@ -46,8 +46,10 @@ public class ChewbeccaGrowthHubMcpTools {
             tool.tool("chewbecca_hub_stage_ig_comment",DATA+"Registra per Matteo Galli una proposta esatta REPLY o HIDE (solo spam/offese, non critiche legittime). Prima leggi thread e contesto. Nessuna pubblicazione né moderazione prima dell'approvazione autenticata in dashboard. Non simulare conferme. Rispetta cap e deduplica.",Map.of("week_id",text(),"media_id",text(),"comment_id",text(),"action",strings("REPLY","HIDE"),"reply",text(),"reason",text()),List.of("week_id","media_id","comment_id","action","reason"),APPROVAL,
                 args->out(hub.stageInstagramComment(required(args,"week_id"),required(args,"media_id"),required(args,"comment_id"),required(args,"action"),str(args,"reply"),required(args,"reason")))),
             tool.tool("chewbecca_hub_status",DATA+"""
-                Legge configurazione settimanale e settimane disponibili. Rispetta orari Europe/Rome,
-                usa soltanto una settimana READY o PARTIAL ancora aperta. Non cambia la configurazione.
+                Legge configurazione, stato del blocco, budget YouTube locale e settimane disponibili.
+                Ogni automazione Growth Hub controlla questo stato prima della raccolta: se schedulingAllowed è false,
+                termina senza chiamate ai provider o scritture alternative in Neon. Le letture manuali restano consultabili.
+                Per le nuove proposte usa una settimana READY o PARTIAL ancora aperta. Non cambia la configurazione.
                 """,Map.of(),List.of(),READ,args->out(hub.status())),
             tool.tool("chewbecca_hub_member_report",DATA+"""
                 Legge il report di una persona per la settimana indicata, insieme alle attività già registrate.

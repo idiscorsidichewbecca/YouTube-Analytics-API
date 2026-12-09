@@ -3,7 +3,9 @@ package it.chewbecca.youtubeanalytics.performance;
 import com.fasterxml.jackson.databind.JsonNode;
 import it.chewbecca.youtubeanalytics.client.GoogleApiException;
 import it.chewbecca.youtubeanalytics.client.YouTubeStudioClient;
+import it.chewbecca.youtubeanalytics.growthhub.GrowthHubApiBudget;
 import it.chewbecca.youtubeanalytics.oauth.GoogleAccessTokenService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -36,14 +38,18 @@ public class YouTubeReportingClient {
     private final GoogleAccessTokenService tokens;
     private final RestClient downloader;
 
-    public YouTubeReportingClient(YouTubeStudioClient google, GoogleAccessTokenService tokens) {
+    public YouTubeReportingClient(YouTubeStudioClient google, GoogleAccessTokenService tokens,
+                                  ObjectProvider<GrowthHubApiBudget> budget) {
         this.google = google;
         this.tokens = tokens;
         var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
                 .followRedirects(HttpClient.Redirect.NEVER).build();
         var factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(Duration.ofSeconds(45));
-        this.downloader = RestClient.builder().requestFactory(factory).build();
+        this.downloader = RestClient.builder().requestFactory((uri, method) -> {
+            budget.ifAvailable(guard -> guard.reserve(uri, method));
+            return factory.createRequest(uri, method);
+        }).build();
     }
 
     public boolean supports(String type) {

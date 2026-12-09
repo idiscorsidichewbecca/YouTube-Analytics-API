@@ -20,6 +20,8 @@ public record GrowthHubTaskFeedback(String approvalStatus,String executionStatus
             case "REJECTED" -> new GrowthHubTaskFeedback(approval,"NOT_PLANNED","Rifiutata","Non verrà eseguita.",false);
             case "APPROVED" -> manual
                     ? new GrowthHubTaskFeedback(approval,"MANUAL_PENDING","Da svolgere","Completa l’attività manualmente e poi segnala che è terminata.",false)
+                    : "API_BUDGET".equals(reason)
+                    ? new GrowthHubTaskFeedback(approval,"SCHEDULED","Rinviata per budget API","L’approvazione resta valida. Il Growth Hub riprenderà l’azione quando il budget torna disponibile.",false)
                     : new GrowthHubTaskFeedback(approval,"SCHEDULED","Programmata","La modifica è approvata; sarà elaborata nella finestra prevista se lo scheduler è attivo.",false);
             case "EXECUTING" -> new GrowthHubTaskFeedback(approval,"RUNNING","In esecuzione","Il backend sta elaborando la modifica. Non ripeterla manualmente.",false);
             case "DONE" -> new GrowthHubTaskFeedback(approval,"COMPLETED","Attività completata","Completamento registrato dal responsabile; non implica una modifica automatica su YouTube.",false);

@@ -1,5 +1,7 @@
 package it.chewbecca.youtubeanalytics.config;
 
+import it.chewbecca.youtubeanalytics.growthhub.GrowthHubApiBudget;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -12,7 +14,7 @@ import java.time.Duration;
 public class RestClientConfig {
 
     @Bean
-    RestClient googleRestClient(RestClient.Builder builder) {
+    RestClient googleRestClient(RestClient.Builder builder, ObjectProvider<GrowthHubApiBudget> budget) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .followRedirects(HttpClient.Redirect.NORMAL)
@@ -20,6 +22,9 @@ public class RestClientConfig {
 
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(Duration.ofSeconds(30));
-        return builder.requestFactory(requestFactory).build();
+        return builder.requestFactory((uri, method) -> {
+            budget.ifAvailable(guard -> guard.reserve(uri, method));
+            return requestFactory.createRequest(uri, method);
+        }).build();
     }
 }

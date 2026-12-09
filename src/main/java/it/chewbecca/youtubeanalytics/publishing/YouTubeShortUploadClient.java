@@ -4,7 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.chewbecca.youtubeanalytics.client.GoogleApiException;
+import it.chewbecca.youtubeanalytics.growthhub.GrowthHubApiBudget;
 import it.chewbecca.youtubeanalytics.oauth.GoogleAccessTokenService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -28,10 +31,13 @@ public class YouTubeShortUploadClient {
             .connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final GoogleAccessTokenService tokens;
     private final ObjectMapper mapper;
+    private final ObjectProvider<GrowthHubApiBudget> budget;
 
-    public YouTubeShortUploadClient(GoogleAccessTokenService tokens, ObjectMapper mapper) {
+    public YouTubeShortUploadClient(GoogleAccessTokenService tokens, ObjectMapper mapper,
+                                    ObjectProvider<GrowthHubApiBudget> budget) {
         this.tokens = tokens;
         this.mapper = mapper;
+        this.budget = budget;
     }
 
     public static void validateFile(MultipartFile multipart) {
@@ -70,6 +76,7 @@ public class YouTubeShortUploadClient {
                     .header("X-Upload-Content-Length", Long.toString(size))
                     .POST(HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(metadata)))
                     .build();
+            budget.ifAvailable(guard -> guard.reserve(INSERT_URI, HttpMethod.POST));
             HttpResponse<String> init = httpClient.send(begin, HttpResponse.BodyHandlers.ofString());
             if (init.statusCode() != 200 && init.statusCode() != 201) {
                 throw new GoogleApiException(init.statusCode(), "videos.insert init", "Upload non inizializzato");
