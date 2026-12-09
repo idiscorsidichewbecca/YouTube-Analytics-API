@@ -41,6 +41,9 @@ public record GrowthHubTaskFeedback(String approvalStatus,String executionStatus
             case "VIDEO_TITLE" -> "YouTube ha accettato l’aggiornamento del titolo approvato.";
             case "VIDEO_DESCRIPTION" -> "YouTube ha accettato l’aggiornamento della descrizione approvata.";
             case "COMMENT_REPLY" -> "La pubblicazione della risposta è stata confermata.";
+            case "IG_COMMENT_REPLY" -> "Meta ha confermato la risposta al commento Instagram.";
+            case "IG_COMMENT_HIDE" -> "Meta ha confermato che il commento è stato nascosto.";
+            case "IG_CAPTION_EDIT" -> "Caption aggiornata nella coda locale; non significa che il Reel sia già pubblicato.";
             case "CAPTION_ADD" -> "YouTube ha accettato la traccia tradotta. La disponibilità effettiva sarà verificata nei controlli successivi.";
             case "PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE" -> "YouTube ha confermato la modifica della playlist.";
             case "LOCALIZATION_ADD" -> "YouTube ha accettato la traduzione del titolo e della descrizione.";
@@ -73,7 +76,7 @@ public record GrowthHubTaskFeedback(String approvalStatus,String executionStatus
     }
     private static String unknown(String code) {
         return "INTERRUPTED".equals(code)
-                ? "L’elaborazione è stata interrotta. Verifica su YouTube se la modifica è già avvenuta prima di ripeterla."
-                : "Non è possibile confermare l’esito. Controlla il contenuto su YouTube prima di riprovare; nessun tentativo automatico verrà duplicato.";
+                ? "L’elaborazione è stata interrotta. Verifica sulla piattaforma se la modifica è già avvenuta prima di ripeterla."
+                : "Non è possibile confermare l’esito. Controlla il contenuto sulla piattaforma prima di riprovare; nessun tentativo automatico verrà duplicato.";
     }
 }
