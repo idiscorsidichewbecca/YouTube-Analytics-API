@@ -26,10 +26,12 @@ import static it.chewbecca.youtubeanalytics.mcp.ChewbeccaStudioMcpSupport.Mode.*
 @ConditionalOnProperty(name={"app.mcp.enabled","app.growth-hub.enabled"},havingValue="true")
 public class ChewbeccaGrowthHubMcpTools {
     @Bean
-    List<SyncToolSpecification> chewbeccaGrowthHubTools(GrowthHubStore store,GrowthHubCoordinator hub,ObjectMapper json,OpenAiFileDownloadService files,ThumbnailService thumbnails,GrowthHubInstagram instagram,
+    List<SyncToolSpecification> chewbeccaGrowthHubTools(GrowthHubStore store,GrowthHubCoordinator hub,ObjectMapper json,OpenAiFileDownloadService files,ThumbnailService thumbnails,GrowthHubInstagram instagram,ChannelGrowthService growth,
             @Value("${app.mcp.public-url}") String url) {
         var tool=new ChewbeccaStudioMcpSupport(json,url);
         return List.of(
+            tool.tool("chewbecca_yt_topic_inputs",DATA+"Restituisce input per aggregare conversione per tema senza selezione dei soli migliori video. Pagine zero-based, max 100; deduplica e assegna un solo tema per video; segnala copertura.",Map.of("from",text(),"to",text(),"page",integer(),"size",integer()),List.of("from","to"),READ,
+                args->out(growth.topicInputs(date(args,"from"),date(args,"to"),num(args,"page",0),num(args,"size",100)))),
             tool.tool("chewbecca_ig_permissions","Legge solo i permessi Meta registrati nel token OAuth, senza restituire credenziali.",Map.of(),List.of(),READ,args->out(instagram.permissions())),
             tool.tool("chewbecca_ig_reels",DATA+"Elenca Reel pubblicati dal profilo, intervallo massimo 90 giorni; pagina zero-based, massimo 20 per pagina. Non confondere lifetime con periodo.",Map.of("from",text(),"to",text(),"page",integer(),"size",integer()),List.of("from","to"),READ,
                 args->out(instagram.reels(date(args,"from"),date(args,"to"),num(args,"page",0),num(args,"size",15)))),
