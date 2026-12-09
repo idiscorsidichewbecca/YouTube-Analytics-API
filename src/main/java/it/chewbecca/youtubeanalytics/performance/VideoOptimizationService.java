@@ -91,8 +91,8 @@ public class VideoOptimizationService {
     public Preview prepareHubThumbnail(String videoId,String reason,List<byte[]> images) {
         if(!"public".equals(thumbnailContext.context(videoId,false).video().visibility()))
             throw new IllegalArgumentException("Video pubblico richiesto");
-        if(images.size()!=3||images.stream().anyMatch(i->i==null||i.length==0||i.length>400000))
-            throw new IllegalArgumentException("Tre JPEG entro 400 KB ciascuno");
+        if((images.size()!=1&&images.size()!=3)||images.stream().anyMatch(i->i==null||i.length==0||i.length>400000))
+            throw new IllegalArgumentException("Allega solo C oppure A, B e C, in JPEG entro 400 KB ciascuno");
         return prepare(videoId,"THUMBNAIL",reason,List.of(),images,null,true);
     }
     private Preview prepare(String videoId, String action, String reason, List<String> options, List<byte[]> images, String expectedPrevious, boolean hubImages) {
@@ -102,7 +102,8 @@ public class VideoOptimizationService {
         if (action.equals("THUMBNAIL")) {
             if (!advisor.format(video).equals("VIDEO")) throw new IllegalArgumentException("Miniature caricate solo per video lunghi");
             thumbnailContext.context(videoId, false);
-            if (images.size() != 3 || images.stream().map(VideoOptimizationService::hash).distinct().count() != 3) {
+            if (!(hubImages && images.size() == 1) &&
+                    (images.size() != 3 || images.stream().map(VideoOptimizationService::hash).distinct().count() != 3)) {
                 throw new IllegalArgumentException("Allega tre copertine diverse");
             }
             options = images.stream().map(image -> "SHA-256 " + hash(image)).toList();
@@ -149,7 +150,9 @@ public class VideoOptimizationService {
         String owner = advisor.channel();
         var draft = repository.draft(owner, id);
         var options = preview(draft).options();
-        int index = CHOICES.indexOf(choice);
+        boolean thumbnail = "THUMBNAIL".equals(draft.action());
+        int index = thumbnail ? thumbnailOptionIndex(options.size(), choice) : CHOICES.indexOf(choice);
+        if (thumbnail && options.size() == 1 && hubImage == null) index = -1;
         if (revision != draft.revision() || index < 0 || index >= options.size()
                 || (approvedValue == null && !confirmation(draft, choice).equals(confirmation))) {
             throw new IllegalArgumentException("Conferma la lettera e la revisione mostrate per questo intervento");
@@ -323,9 +326,19 @@ public class VideoOptimizationService {
         var options = decode(draft.options()).elements();
         var content = new java.util.ArrayList<String>();
         options.forEachRemaining(node -> content.add(node.asText()));
-        var confirmations = CHOICES.subList(0, content.size()).stream().map(choice -> confirmation(draft, choice)).toList();
+        var choices = "THUMBNAIL".equals(draft.action()) && content.size() == 1
+                ? List.of("C") : CHOICES.subList(0, content.size());
+        var confirmations = choices.stream().map(choice -> confirmation(draft, choice)).toList();
         return new Preview(draft.id(), draft.videoId(), draft.action(), draft.revision(), draft.state(),
                 draft.reason(), draft.previous(), content, confirmations);
+    }
+
+    public static int thumbnailOptionIndex(int optionCount, String choice) {
+        return switch (optionCount) {
+            case 1 -> "C".equals(choice) ? 0 : -1;
+            case 3 -> choice == null ? -1 : CHOICES.indexOf(choice);
+            default -> -1;
+        };
     }
 
     private ApplyResult result(Draft draft, String status, boolean simulate) {

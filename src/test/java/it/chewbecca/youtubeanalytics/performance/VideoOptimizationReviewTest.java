@@ -1,6 +1,7 @@
 package it.chewbecca.youtubeanalytics.performance;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -10,10 +11,35 @@ import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class VideoOptimizationReviewTest {
+    @Test
+    void aSingleHubThumbnailIsOnlyExecutableAsApprovedOptionC() {
+        var repository = mock(VideoOptimizationRepository.class);
+        var advisor = mock(PerformanceAdvisor.class);
+        var service = new VideoOptimizationService(repository, advisor, null, null, null, null,
+                new ObjectMapper(), Clock.systemUTC(), new SimpleMeterRegistry(), false);
+        var applied = Instant.parse("2026-12-09T12:00:00Z");
+        var hash = "SHA-256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        var draft = new VideoOptimizationRepository.Draft("single", "owner", "ABCDEFGHIJK", "THUMBNAIL",
+                "APPLIED", 1, "motivazione", "prima", hash, applied, applied, null, "[\"" + hash + "\"]");
+        byte[] image = {'a', 'b', 'c'};
+        when(advisor.channel()).thenReturn("owner");
+        when(repository.draft("owner", draft.id())).thenReturn(draft);
+
+        assertThat(service.preview(draft.id()).confirmations()).containsExactly("CONFERMO THUMBNAIL single REV 1 C");
+        assertThat(service.applyDashboardThumbnail(draft.id(), 1, "C", hash, image, false).status())
+                .isEqualTo("ALREADY_APPLIED");
+        assertThatThrownBy(() -> service.applyDashboardThumbnail(draft.id(), 1, "A", hash, image, false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.apply(draft.id(), 1, "C", "CONFERMO THUMBNAIL single REV 1 C", false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(VideoOptimizationService.thumbnailOptionIndex(3, "C")).isEqualTo(2);
+    }
+
     @Test
     void groupsChangesOnTheSameDayAndMarksOverlapWithAnEarlierChange() {
         var repository = mock(VideoOptimizationRepository.class);

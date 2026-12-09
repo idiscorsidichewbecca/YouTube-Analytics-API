@@ -401,7 +401,7 @@ function App(){
      {isAdmin?<div className="notice">Solo il responsabile può approvare o scartare.</div>:confirm?
       <div className="confirmation">
        <strong>{confirm==='REJECTED'?'Scartare questa proposta?':confirm==='DONE'?'Confermi il completamento?':selected.kind==='VIDEO_THUMBNAIL'?'Approvi la copertina '+coverChoice+'?':'Approvi questa modifica?'}</strong>
-       <p>{confirm==='REJECTED'?'La proposta verrà rimossa dalla coda.':selected.kind==='MANUAL'?'L’attività rimane manuale.':selected.kind==='VIDEO_THUMBNAIL'?'La copertina verrà inviata nel prossimo batch attivo. Le altre alternative verranno rimosse.':'La modifica approvata verrà inviata nel prossimo batch attivo.'}</p>
+       <p>{confirm==='REJECTED'?'La proposta verrà rimossa dalla coda.':selected.kind==='MANUAL'?'L’attività rimane manuale.':selected.kind==='VIDEO_THUMBNAIL'?'La copertina verrà inviata nel prossimo batch attivo.':'La modifica approvata verrà inviata nel prossimo batch attivo.'}</p>
        <div className="two"><button className="secondary" disabled={busy} onClick={()=>setConfirm(null)}>Annulla</button>
         <button className={confirm==='REJECTED'?'danger':'primary'} disabled={busy} onClick={()=>void decide()}>{busy?'Attendi…':'Conferma'}</button></div>
       </div>:pending(selected)?<div className="two">
@@ -474,10 +474,18 @@ type StoryDay={date:string;weekday:string;slots:StorySlot[];note:string};
 type Timing={status?:string;sampleCount?:number;days?:StoryDay[];note?:string;explorationHours?:string[]};
 type CoverRow={videoId?:string;title?:string;video?:{videoId?:string;title?:string};firstWeekImpressions?:number|null;firstWeekCtr?:number|null;benchmarkCtrMedian?:number|null;peerCount?:number;recommendation?:string;reason?:string;recommendationType?:string;recentViews?:number|null;previousViews?:number|null;impressions?:number|null;ctr?:number|null;ctrAvailability?:string;from?:string;to?:string;previousFrom?:string;previousTo?:string;avgViewPercentage?:number|null;watchMinutes?:number|null;visualStatus?:string;confidence?:string;visualAnalysis?:string;issues?:{aspect:string;observation:string;impact:string}[];brief?:{headlineWhite?:string;headlineGold?:string;subject?:string;composition?:string;background?:string;remove?:string;preserve?:string};testPlan?:string;blockingReason?:string};
 type CoverEvidence={status?:string;candidates?:CoverRow[];observations?:CoverRow[];groups?:{cohort:string;items:CoverRow[]}[];auditCoverage?:number;shortlisted?:number;note?:string;from?:string;to?:string;updatedAt?:string};
+function pendingThumbnailLetters(afterText:string|null):string[]{
+ try{
+  const hashes=JSON.parse(afterText??'null');
+  if(Array.isArray(hashes)&&hashes.length===1)return ['C'];
+ }catch{/* Existing previews use three alternatives by default. */}
+ return ['A','B','C'];
+}
 function ThumbnailChoices({task,session,choice,onChoice,disabled}:{task:Task;session:Session;choice:string|null;onChoice:(v:string)=>void;disabled:boolean}){
  const [images,setImages]=useState<Record<string,string>>({}),[error,setError]=useState(false),[loading,setLoading]=useState(true);
- const letters=task.status==='PENDING'?['A','B','C']:task.sourceChoice&&['APPROVED','EXECUTING','UNKNOWN','FAILED','DRY_RUN','STALE'].includes(task.status)?[task.sourceChoice]:[];
+ const letters=task.status==='PENDING'?pendingThumbnailLetters(task.afterText):task.sourceChoice&&['APPROVED','EXECUTING','UNKNOWN','FAILED','DRY_RUN','STALE'].includes(task.status)?[task.sourceChoice]:[];
  const letterKey=letters.join('');
+ const ready=!!letters.length&&letters.every(letter=>!!images[letter]);
  useEffect(()=>{
   let active=true;const urls:string[]=[];const abort=new AbortController();
   setImages({});setError(false);setLoading(!!letterKey);
@@ -500,8 +508,8 @@ function ThumbnailChoices({task,session,choice,onChoice,disabled}:{task:Task;ses
   <img className="cover-preview" src={'https://i.ytimg.com/vi/'+encodeURIComponent(task.targetId)+'/hqdefault.jpg'} alt="Miniatura attuale" loading="lazy"/>
   {task.status==='APPLIED'?<p>Alternativa {task.sourceChoice} pubblicata. Le immagini temporanee sono state eliminate.</p>:null}
   {loading?<p role="status" className="muted">Caricamento delle alternative…</p>:error?<p className="error">Non è stato possibile caricare le immagini. Riapri il dettaglio.</p>:null}
-  {task.status==='PENDING'&&Object.keys(images).length===3?<h3>Scegli un’alternativa</h3>:null}
-  <div className="thumbnail-options">{letters.map(letter=>images[letter]&&<button key={letter} type="button" className={'thumbnail-option '+((task.sourceChoice||choice)===letter?'chosen':'')} aria-pressed={(task.sourceChoice||choice)===letter} disabled={disabled||task.status!=='PENDING'||Object.keys(images).length!==3} onClick={()=>onChoice(letter)}>
+  {task.status==='PENDING'&&ready?<h3>{letters.length===1?'Copertina proposta':'Scegli un’alternativa'}</h3>:null}
+  <div className="thumbnail-options">{letters.map(letter=>images[letter]&&<button key={letter} type="button" className={'thumbnail-option '+((task.sourceChoice||choice)===letter?'chosen':'')} aria-pressed={(task.sourceChoice||choice)===letter} disabled={disabled||task.status!=='PENDING'||!ready} onClick={()=>onChoice(letter)}>
    <img src={images[letter]} alt={'Alternativa '+letter}/><span>Alternativa {letter}{(task.sourceChoice||choice)===letter?' · Selezionata':''}</span></button>)}</div>
  </div>
 }

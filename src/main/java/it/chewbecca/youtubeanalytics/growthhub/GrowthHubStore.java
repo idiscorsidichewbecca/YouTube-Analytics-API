@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import it.chewbecca.youtubeanalytics.performance.VideoOptimizationService;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -584,8 +585,9 @@ public class GrowthHubStore {
         return stage(week,member,input,payload,List.of());
     }
     public Task stageThumbnail(Week week,TaskInput input,List<byte[]> images) {
-        if(!"VIDEO_THUMBNAIL".equals(input.kind())||images.size()!=3||images.stream().anyMatch(i->i==null||i.length==0||i.length>400000))
-            throw new ResponseStatusException(BAD_REQUEST,"Servono tre immagini JPEG entro 400 KB");
+        if(!"VIDEO_THUMBNAIL".equals(input.kind())||(images.size()!=1&&images.size()!=3)
+                ||images.stream().anyMatch(i->i==null||i.length==0||i.length>400000))
+            throw new ResponseStatusException(BAD_REQUEST,"Allega solo C oppure A, B e C, in JPEG entro 400 KB ciascuno");
         return stage(week,"filippo",input,null,images);
     }
     private Task stage(Week week,String member,TaskInput input,Object payload,List<byte[]> images) {
@@ -606,13 +608,12 @@ public class GrowthHubStore {
             assertCanStage(locked,member,input.key());
             if(unchangedExpired(member,input))throw new ResponseStatusException(CONFLICT,"Proposta scaduta identica: serve una nuova valutazione basata sui dati attuali");
             if("VIDEO_THUMBNAIL".equals(input.kind())){
-                if(images.size()!=3)throw new ResponseStatusException(BAD_REQUEST,"Immagini mancanti");
                 Integer count=db.queryForObject("select count(*) from gh_thumbnail_image",Integer.class);
-                if(count==null||count+3>30)throw new ResponseStatusException(CONFLICT,"Limite 30 immagini attive raggiunto");
+                if(count==null||count+images.size()>30)throw new ResponseStatusException(CONFLICT,"Limite 30 immagini attive raggiunto");
             } else if(!images.isEmpty())throw new ResponseStatusException(BAD_REQUEST,"Tipo non supportato");
             var task=insertTask(locked,member,input,durable);
             for(int i=0;i<images.size();i++)db.update("insert into gh_thumbnail_image(task_id,choice,image) values(?,?,?)",
-                    task.id(),String.valueOf((char)('A'+i)),images.get(i));
+                    task.id(),images.size()==1?"C":String.valueOf((char)('A'+i)),images.get(i));
             return task;
         });
     }
@@ -698,7 +699,9 @@ public class GrowthHubStore {
                         (r,i)->r.getBytes(1),task.id(),choice),"Copertina non disponibile");
                 try{
                     var options=json.readTree(task.afterText());
-                    approvedHash=options.path(choice.charAt(0)-'A').asText();
+                    int optionIndex=VideoOptimizationService.thumbnailOptionIndex(options.size(),choice);
+                    if(!options.isArray()||optionIndex<0)throw new ResponseStatusException(CONFLICT,"Alternativa non disponibile");
+                    approvedHash=options.path(optionIndex).asText();
                     String actual="SHA-256 "+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image));
                     if(!actual.equals(approvedHash))throw new ResponseStatusException(CONFLICT,"Immagine diversa dalla proposta");
                 }catch(ResponseStatusException e){throw e;}catch(Exception e){throw new ResponseStatusException(CONFLICT,"Immagine non verificabile");}
