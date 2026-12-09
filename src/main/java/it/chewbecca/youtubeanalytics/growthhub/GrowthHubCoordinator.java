@@ -41,6 +41,7 @@ public class GrowthHubCoordinator {
     private final ChannelGrowthService growth;
     private final GrowthHubMemoryGuard memory;
     private final GrowthHubChannelScore channelScore;
+    private final GrowthHubInstagram instagram;
     private Instant nextScoreCheck=Instant.EPOCH;
     private final Clock clock;
     private final boolean dryRun;
@@ -55,9 +56,9 @@ public class GrowthHubCoordinator {
     public GrowthHubCoordinator(GrowthHubStore store,GrowthHubReportBuilder reports,PerformanceAdvisor advisor,
                                 VideoOptimizationService edits,CommunityManager community,GrowthHubMemoryGuard memory,
                                 Clock clock,@Value("${app.growth-hub.dry-run:true}") boolean dryRun,
-                                GrowthChannelChanges changes,TimedCaptionGrowthService captions,ChannelGrowthService growth,GrowthHubChannelScore channelScore) {
+                                GrowthChannelChanges changes,TimedCaptionGrowthService captions,ChannelGrowthService growth,GrowthHubChannelScore channelScore,GrowthHubInstagram instagram) {
         this.store=store;this.reports=reports;this.advisor=advisor;this.edits=edits;
-        this.community=community;this.memory=memory;this.clock=clock;this.dryRun=dryRun;this.changes=changes;this.captions=captions;this.growth=growth;this.channelScore=channelScore;
+        this.community=community;this.memory=memory;this.clock=clock;this.dryRun=dryRun;this.changes=changes;this.captions=captions;this.growth=growth;this.channelScore=channelScore;this.instagram=instagram;
     }
 
     @PostConstruct void start() { worker.scheduleWithFixedDelay(this::safeTick,10,60,TimeUnit.SECONDS); }
@@ -149,6 +150,7 @@ public class GrowthHubCoordinator {
 
     static boolean supportsAction(String member,String kind) {
         if(member==null||kind==null)return false;
+        if(Set.of("IG_COMMENT_REPLY","IG_COMMENT_HIDE").contains(kind))return "matteo-galli".equals(member);
         if("VIDEO_THUMBNAIL".equals(kind))return "filippo".equals(member);
         if(Set.of("COMMENT_REPLY","PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD").contains(kind))return "matteo-galli".equals(member);
         return Set.of("simone","matteo-galli","matteo-segalla","nicola").contains(member)
@@ -197,6 +199,18 @@ public class GrowthHubCoordinator {
         var input=new TaskInput("COMMENT_REPLY",threadId,"comment:"+threadId,"Rispondi a un commento",
                 reason,item.original(),item.reply(),batch.id(),batch.revision(),null);
         return store.stage(w,"matteo-galli",input);
+    }
+
+    public Task stageInstagramComment(String weekId,String media,String comment,String action,String reply,String reason) {
+        var w=openWeek(weekId);
+        store.assertCanStage(w,"matteo-galli","ig-comment:"+comment);
+        var draft=instagram.prepare(media,comment,action,reply);
+        return store.stage(w,"matteo-galli",instagramInput(draft,reason),draft);
+    }
+    static TaskInput instagramInput(GrowthHubInstagram.Draft d,String reason) {
+        boolean hide="HIDE".equals(d.action());
+        return new TaskInput(hide?"IG_COMMENT_HIDE":"IG_COMMENT_REPLY",d.comment(),"ig-comment:"+d.comment(),
+                hide?"Nascondi commento Reel Instagram":"Rispondi a commento Reel Instagram",reason,d.before(),d.after(),d.id(),1,null);
     }
 
     private void checkVideo(Week w,String member,String id) {
@@ -325,6 +339,14 @@ public class GrowthHubCoordinator {
                         case "UNKNOWN","NO_OUTCOME" -> "UNKNOWN";
                         default -> "FAILED";
                     };
+                }
+            }else if(supportsAction(t.memberId(),t.kind())&&Set.of("IG_COMMENT_REPLY","IG_COMMENT_HIDE").contains(t.kind())) {
+                var d=store.executionPayload(t,GrowthHubInstagram.Draft.class);
+                if(!sameApproval(t,instagramInput(d,t.reason()))){state="STALE";code="DRAFT_CHANGED";}
+                else {
+                    var r=instagram.apply(d,dryRun);code=Objects.toString(r.get("status"),"UNCONFIRMED");
+                    providerId=Objects.toString(r.get("providerId"),null);
+                    state=switch(code){case "APPLIED" -> "APPLIED";case "DRY_RUN" -> "DRY_RUN";case "STALE" -> "STALE";default -> "UNKNOWN";};
                 }
             }else if(supportsAction(t.memberId(),t.kind())&&Set.of("PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD").contains(t.kind())) {
                 Object result=null;
