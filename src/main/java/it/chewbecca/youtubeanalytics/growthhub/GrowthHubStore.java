@@ -351,7 +351,7 @@ public class GrowthHubStore {
                 GrowthHubStore::task,memberId,weekId,now());
     }
 
-    public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore) {}
+    public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore,JsonNode socialDashboard) {}
     public Overview overview(String memberId) {
         var member=member(memberId);
         var tasks=db.query("""
@@ -359,7 +359,27 @@ public class GrowthHubStore {
                 where t.member_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind<>'MANUAL'
                 order by t.created_at desc,t.id limit 100
                 """,GrowthHubStore::task,memberId,now());
-        return new Overview(member,reports(memberId),tasks,activeCount(memberId),MAX_PROPOSALS,channelScore());
+        return new Overview(member,reports(memberId),tasks,activeCount(memberId),MAX_PROPOSALS,channelScore(),socialDashboard(memberId));
+    }
+
+    /** Shared editorial/analytics snapshot only; no private member task payloads or raw comments. */
+    private JsonNode socialDashboard(String member) {
+        var rows=db.query("""
+            select d.evidence_json from gh_social_dashboard d join gh_week w on w.id=d.week_id
+            where w.channel_id=(select channel_id from gh_week order by week_start desc limit 1)
+            order by w.week_start desc limit 1
+            """,(r,i)->{
+                try{return json.readTree(r.getString(1));}catch(Exception e){throw new IllegalStateException("Analisi social non valida",e);}
+            });
+        var result=json.createObjectNode();
+        if(rows.isEmpty())return result;
+        var source=rows.getFirst();
+        for(String field:List.of("updatedAt","instagramScore","comparison","suggestions","note"))
+            if(source.has(field))result.set(field,source.get(field));
+        if(Set.of("simone","filippo").contains(member)&&source.has("publications"))
+            result.set("publications",source.get("publications"));
+        if("simone".equals(member)&&source.has("captionAdvice"))result.set("captionAdvice",source.get("captionAdvice"));
+        return result;
     }
 
     private int activeCount(String member) {
