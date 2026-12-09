@@ -197,6 +197,84 @@ public class ChannelGrowthService {
                 "items", rows.stream().limit(n).toList(), "note", "Candidati lessicali, non conferma di pertinenza narrativa: verifica il contenuto.");
     }
 
+    public record RelaunchCandidate(String sourceId, String destinationId, String destinationTitle,
+                                    long sourceViews, Long destinationViews, List<String> common,
+                                    LocalDate from, LocalDate to) {}
+
+    /** Use catalog metadata first. One batched Analytics request, with no transcripts or per-video lookups. */
+    public List<RelaunchCandidate> relaunchCandidates(Set<String> busySources) {
+        LocalDate end = cutoff();
+        LocalDate from = end.minusDays(27);
+        var catalog = videos("VIDEO", end);
+        var sources = catalog.stream()
+                .filter(video -> !busySources.contains(video.videoId()))
+                .filter(video -> {
+                    var day = publishedDay(video);
+                    return !day.isBefore(end.minusDays(21)) && !day.isAfter(end.minusDays(2));
+                })
+                .sorted(Comparator.comparing(VideoMetadata::publishedAt).reversed().thenComparing(VideoMetadata::videoId))
+                .limit(12).toList();
+        var destinations = catalog.stream().filter(video -> !publishedDay(video).isAfter(end.minusDays(90)))
+                .map(video -> new RelaunchTitle(video, titleTerms(video.title()))).toList();
+        var shortlist = new ArrayList<RelaunchPair>();
+        var ids = new LinkedHashSet<String>();
+        for (var source : sources) {
+            var terms = titleTerms(source.title());
+            var pairs = destinations.stream()
+                    .filter(destination -> !Objects.toString(source.description(), "").contains(destination.video().videoId()))
+                    .filter(destination -> !conflictingContinuity(source.title(), destination.video().title()))
+                    .map(destination -> new RelaunchPair(source, destination.video(), terms.stream()
+                            .filter(destination.terms()::contains).sorted().toList()))
+                    .filter(pair -> pair.common().size() >= 2 || pair.common().contains("ordine66"))
+                    .sorted(Comparator.<RelaunchPair>comparingInt(pair -> pair.common().size()).reversed()
+                            .thenComparing(pair -> pair.destination().videoId()))
+                    .limit(4).toList();
+            for (var pair : pairs) {
+                shortlist.add(pair);
+                ids.add(pair.source().videoId());
+                ids.add(pair.destination().videoId());
+            }
+        }
+        if (ids.isEmpty()) return List.of();
+        var views = analytics.advisorViewTotals(List.copyOf(ids), from, end);
+        return shortlist.stream()
+                .filter(pair -> views.getOrDefault(pair.source().videoId(), 0L) >= 40)
+                .sorted(Comparator.<RelaunchPair>comparingDouble(pair ->
+                        pair.common().size() * Math.log1p(views.get(pair.source().videoId()))).reversed()
+                        .thenComparing(pair -> pair.source().videoId())
+                        .thenComparing(pair -> pair.destination().videoId()))
+                .map(pair -> new RelaunchCandidate(pair.source().videoId(), pair.destination().videoId(),
+                        pair.destination().title(), views.get(pair.source().videoId()), views.get(pair.destination().videoId()),
+                        pair.common(), from, end)).toList();
+    }
+
+    private record RelaunchTitle(VideoMetadata video, Set<String> terms) {}
+    private record RelaunchPair(VideoMetadata source, VideoMetadata destination, List<String> common) {}
+
+    private static LocalDate publishedDay(VideoMetadata video) {
+        return video.publishedAt().atZone(PACIFIC).toLocalDate();
+    }
+
+    static Set<String> titleTerms(String title) {
+        var terms = keywords(Objects.toString(title, "").replaceAll("(?iu)\\bordine\\s+66\\b", "ordine66"), List.of());
+        terms.removeAll(Set.of("jedi", "sith", "impero", "galattico", "galattica", "lato", "oscuro", "forza",
+                "sono", "erano", "fatto", "tutta", "migliori", "verità", "dopo", "prima", "senza", "contro"));
+        terms.removeIf(term -> term.chars().allMatch(Character::isDigit));
+        return terms;
+    }
+
+    private static boolean conflictingContinuity(String first, String second) {
+        Set<String> a = continuity(first), b = continuity(second);
+        return a.size() == 1 && b.size() == 1 && !a.equals(b);
+    }
+
+    private static Set<String> continuity(String title) {
+        var matches = Pattern.compile("(?iu)\\b(canon|legends)\\b").matcher(Objects.toString(title, ""));
+        var terms = new HashSet<String>();
+        while (matches.find()) terms.add(matches.group().toLowerCase(Locale.ROOT));
+        return terms;
+    }
+
     public Object playlistSuggestions(String playlistId, List<String> topics, int n, GrowthChannelChanges playlistChanges) {
         limit(n);
         if (topics.isEmpty() || topics.size() > 10 || topics.stream().anyMatch(t -> t == null || t.isBlank() || t.length() > 100))

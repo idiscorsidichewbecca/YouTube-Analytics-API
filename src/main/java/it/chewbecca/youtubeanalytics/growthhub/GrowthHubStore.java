@@ -337,6 +337,50 @@ public class GrowthHubStore {
         db.update("update gh_automation_health set consecutive_failures=0, blocked_at=null");
     }
 
+    Optional<Week> openDiscoveryWeek(LocalDate key) {
+        return db.query("""
+                select * from gh_week where week_start=? and status in ('READY','PARTIAL') and execute_at>?
+                """, GrowthHubStore::week, key, now()).stream().findFirst();
+    }
+
+    Set<String> occupiedVideoSources() {
+        return new HashSet<>(db.queryForList("""
+                select distinct target_id from gh_task
+                where kind in ('VIDEO_TITLE','VIDEO_DESCRIPTION','VIDEO_THUMBNAIL')
+                  and (status in ('APPROVED','EXECUTING','UNKNOWN') or (status='PENDING' and expires_at>?))
+                """, String.class, now()));
+    }
+
+    Optional<OffsetDateTime> claimDiscovery() {
+        var time = now();
+        var rows = db.query("""
+                update gh_automation_health set claimed_at=?
+                where job='DISCOVERY' and claimed_at is null and (next_attempt_at is null or next_attempt_at<=?)
+                    and exists(select 1 from gh_schedule where id=1 and enabled)
+                    and not exists(select 1 from gh_automation_health where blocked_at is not null)
+                returning claimed_at
+                """, (rs, i) -> rs.getObject(1, OffsetDateTime.class), time, time);
+        return rows.stream().findFirst();
+    }
+
+    void finishDiscovery(OffsetDateTime slot, String outcome, String code, OffsetDateTime nextAttempt) {
+        tx.executeWithoutResult(t -> {
+            int updated = db.update("""
+                    update gh_automation_health set claimed_at=null,next_attempt_at=?
+                    where job='DISCOVERY' and claimed_at=?
+                    """, nextAttempt, slot);
+            if (updated == 1) recordAutomationRun("DISCOVERY", slot, outcome, code);
+        });
+    }
+
+    void recoverDiscovery() {
+        var now = now();
+        var abandoned = db.query("""
+                select claimed_at from gh_automation_health where job='DISCOVERY' and claimed_at<?
+                """, (rs, i) -> rs.getObject(1, OffsetDateTime.class), now.minusMinutes(30));
+        for (var slot : abandoned) finishDiscovery(slot, "FAILED", "INTERRUPTED", now.plusDays(2));
+    }
+
     boolean reserveApiBudget(LocalDate day, String bucket, int units, int limit) {
         return db.update("""
                 insert into gh_api_usage(quota_day,bucket,used)

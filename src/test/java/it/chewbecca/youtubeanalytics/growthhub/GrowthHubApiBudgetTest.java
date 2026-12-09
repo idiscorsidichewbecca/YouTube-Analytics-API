@@ -26,7 +26,8 @@ class GrowthHubApiBudgetTest {
         assertCharge("https://www.googleapis.com/upload/youtube/v3/videos", HttpMethod.POST, UPLOAD, 1);
         assertCharge("https://youtubeanalytics.googleapis.com/v2/reports", HttpMethod.GET, ANALYTICS, 1);
         assertCharge("https://youtubereporting.googleapis.com/v1/media/report", HttpMethod.GET, REPORTING, 1);
-        assertThat(GrowthHubApiBudget.charge(URI.create("https://graph.facebook.com/comments"), HttpMethod.GET)).isNull();
+        assertCharge("https://graph.facebook.com/v25.0/123/insights", HttpMethod.GET, META, 1);
+        assertThat(GrowthHubApiBudget.charge(URI.create("https://graph.facebook.com/v25.0/oauth/access_token"), HttpMethod.GET)).isNull();
         assertThat(GrowthHubApiBudget.charge(URI.create("https://oauth2.googleapis.com/token"), HttpMethod.POST)).isNull();
     }
 
@@ -34,7 +35,7 @@ class GrowthHubApiBudgetTest {
     void ordinaryReadsCannotConsumeHeadroomForAnApprovedExecution() {
         var store = mock(GrowthHubStore.class);
         var clock = Clock.fixed(Instant.parse("2026-07-08T06:59:00Z"), ZoneOffset.UTC);
-        var guard = new GrowthHubApiBudget(store, clock, 4000, 1000, 450, 75, 160, 25, 25);
+        var guard = new GrowthHubApiBudget(store, clock, 4000, 1000, 450, 75, 160, 25, 25, 180, 40);
         var videos = URI.create("https://www.googleapis.com/youtube/v3/videos?part=snippet");
         var day = LocalDate.of(2026, 7, 7);
         when(store.reserveApiBudget(day, "DATA", 1, 4000)).thenReturn(true);
@@ -52,6 +53,26 @@ class GrowthHubApiBudgetTest {
         guard.withinApprovedExecution(() -> guard.reserve(analytics, HttpMethod.GET));
         verify(store).reserveApiBudget(day, "ANALYTICS", 1, 375);
         verify(store).reserveApiBudget(day, "ANALYTICS", 1, 450);
+    }
+
+    @Test
+    void metaBudgetOnlyAppliesToGrowthHubCollectionAndApprovedActions() {
+        var store = mock(GrowthHubStore.class);
+        var clock = Clock.fixed(Instant.parse("2026-07-08T06:59:00Z"), ZoneOffset.UTC);
+        var budget = new GrowthHubApiBudget(store, clock, 4000, 1000, 450, 75, 160, 25, 25, 180, 40);
+        var uri = URI.create("https://graph.facebook.com/v25.0/123/insights");
+        var day = LocalDate.of(2026, 7, 7);
+
+        budget.reserve(uri, HttpMethod.GET);
+        verifyNoInteractions(store);
+        assertThatThrownBy(() -> budget.withinMetaCollection(() -> {
+            budget.reserve(uri, HttpMethod.GET);
+            return null;
+        })).isInstanceOf(GrowthHubApiBudget.Deferred.class);
+        verify(store).reserveApiBudget(day, "META", 1, 140);
+        when(store.reserveApiBudget(day, "META", 1, 180)).thenReturn(true);
+        budget.withinApprovedExecution(() -> budget.reserve(uri, HttpMethod.GET));
+        verify(store).reserveApiBudget(day, "META", 1, 180);
     }
 
     private static void assertCharge(String uri, HttpMethod method, GrowthHubApiBudget.Bucket bucket, int units) {

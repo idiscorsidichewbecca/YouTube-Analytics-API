@@ -9,14 +9,14 @@ type Task = {id:string;weekId:string;kind:string;targetId:string;title:string;re
 type Overview = {member:Member;reports:Report[];tasks:Task[];activeCount:number;limit:number;channelScore?:ChannelRating;socialDashboard?:SocialDashboard};
 type Schedule = {day:number;reportTime:string;executionTime:string;enabled:boolean;revision:number};
 type AutomationHealth = {
- job:'REPORT'|'EXECUTION';
+ job:'REPORT'|'EXECUTION'|'DISCOVERY';
  consecutiveFailures:number;
  lastOutcome:'SUCCEEDED'|'FAILED'|'DEFERRED'|'SKIPPED'|null;
  lastCode:string|null;
  lastRunAt:string|null;
  blockedAt:string|null;
 };
-type BudgetBucket = {bucket:'DATA'|'ANALYTICS'|'REPORTING'|'SEARCH'|'UPLOAD';used:number;limit:number;standardLimit:number};
+type BudgetBucket = {bucket:'DATA'|'ANALYTICS'|'REPORTING'|'SEARCH'|'UPLOAD'|'META';used:number;limit:number;standardLimit:number};
 type Status = {
  schedule:Schedule;
  dryRun:boolean;
@@ -47,13 +47,15 @@ const paths:Record<string,React.ReactNode> = {
  film:<><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 8 6 4-6 4z"/></>,
  menu:<><path d="M4 6h16M4 12h16M4 18h16"/></>,
  warning:<><path d="M12 3 2 21h20z"/><path d="M12 9v4m0 4h.01"/></>,
+ link:<><path d="M10 13.5a4 4 0 0 0 5.7 0l3.2-3.2a4 4 0 0 0-5.7-5.7l-2.1 2.1"/><path d="M14 10.5a4 4 0 0 0-5.7 0l-3.2 3.2a4 4 0 0 0 5.7 5.7l2.1-2.1"/></>,
  lock:<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></>,
  copy:<><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></>
 };
 function Icon({name,size=21}:{name:string;size?:number}) {return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]||paths.spark}</svg>}
 const formatDate=(s?:string|null)=>{if(!s)return '—';const date=new Date(s);return Number.isNaN(date.getTime())?'—':new Intl.DateTimeFormat('it-IT',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Rome'}).format(date)};
+const isRelaunch=(task:Task)=>task.kind==='VIDEO_DESCRIPTION'&&task.reason.startsWith('Rilancio del catalogo.');
 const nameInitials=(s:string)=>s.split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase();
-const kindLabel=(t:Task)=>(({MANUAL:'Attività manuale',VIDEO_TITLE:'Titolo YouTube',VIDEO_THUMBNAIL:'Copertina YouTube',VIDEO_DESCRIPTION:'Descrizione YouTube',COMMENT_REPLY:'Commenti YouTube',IG_COMMENT_REPLY:'Risposta Instagram',IG_COMMENT_HIDE:'Nascondi commento Instagram',IG_CAPTION_EDIT:'Caption Reel in coda',PLAYLIST_CREATE:'Nuova playlist',PLAYLIST_ADD:'Aggiunta a playlist',PLAYLIST_MOVE:'Ordine playlist',LOCALIZATION_ADD:'Titolo e descrizione tradotti',CAPTION_ADD:'Sottotitoli tradotti'} as Record<string,string>)[t.kind]||'Attività');
+const kindLabel=(t:Task)=>isRelaunch(t)?'Rilancio YouTube':(({MANUAL:'Attività manuale',VIDEO_TITLE:'Titolo YouTube',VIDEO_THUMBNAIL:'Copertina YouTube',VIDEO_DESCRIPTION:'Descrizione YouTube',COMMENT_REPLY:'Commenti YouTube',IG_COMMENT_REPLY:'Risposta Instagram',IG_COMMENT_HIDE:'Nascondi commento Instagram',IG_CAPTION_EDIT:'Caption Reel in coda',PLAYLIST_CREATE:'Nuova playlist',PLAYLIST_ADD:'Aggiunta a playlist',PLAYLIST_MOVE:'Ordine playlist',LOCALIZATION_ADD:'Titolo e descrizione tradotti',CAPTION_ADD:'Sottotitoli tradotti'} as Record<string,string>)[t.kind]||'Attività');
 const state=(t:Task)=>t.feedback?.executionStatus||t.status;
 const expired=(t:Task)=>!!t.expiresAt&&Date.parse(t.expiresAt)<=Date.now();
 const pending=(t:Task)=>t.status==='PENDING'&&!expired(t);
@@ -93,13 +95,14 @@ function extractInvite(input:string,username:string){
  }catch(e){if(e instanceof Error&&e.message==='Il link di invito non corrisponde al nome utente.')throw e}
  throw Error('Incolla il link personale completo oppure il codice di invito.');
 }
-const automationNames = {REPORT:'Raccolta dei report',EXECUTION:'Esecuzione delle azioni'};
-const budgetNames = {DATA:'YouTube Data',ANALYTICS:'YouTube Analytics',REPORTING:'YouTube Reporting',SEARCH:'Ricerche YouTube',UPLOAD:'Caricamenti YouTube'};
+const automationNames = {REPORT:'Raccolta dei report',EXECUTION:'Esecuzione delle azioni',DISCOVERY:'Rilancio del catalogo'};
+const budgetNames = {DATA:'YouTube Data',ANALYTICS:'YouTube Analytics',REPORTING:'YouTube Reporting',SEARCH:'Ricerche YouTube',UPLOAD:'Caricamenti YouTube',META:'Meta · Growth Hub'};
 const runLabels = {SUCCEEDED:'Completata',FAILED:'Fallita',DEFERRED:'Rinviata per budget API',SKIPPED:'Nessuna azione applicata'};
 const runReasons:Record<string,string> = {
  NOT_CONNECTED:'Connessione YouTube mancante',API_BUDGET:'Limite locale raggiunto',
  INTERRUPTED:'Esecuzione interrotta',PARTIAL_SOURCES:'Alcune fonti non erano disponibili',
- REPORT_UNAVAILABLE:'Report non disponibile',BATCH_INCOMPLETE:'Uno o più interventi richiedono verifica'
+ REPORT_UNAVAILABLE:'Report non disponibile',BATCH_INCOMPLETE:'Uno o più interventi richiedono verifica',
+ DISCOVERY_UNAVAILABLE:'Analisi del catalogo non disponibile',NO_CANDIDATES:'Nessun nuovo collegamento da proporre'
 };
 function AutomationStatus({status,busy,onResume}:{status:Status;busy:boolean;onResume:()=>void}){
  const blocked=status.automationHealth.filter(job=>job.blockedAt);
@@ -124,7 +127,7 @@ function AutomationStatus({status,busy,onResume}:{status:Status;busy:boolean;onR
    {blocked.length>0&&<button type="button" className="secondary full" onClick={onResume} disabled={busy}>Rimuovi il blocco</button>}
   </section>
   <section className="panel">
-   <div className="panel-heading"><Icon name="chart"/><h3>Budget YouTube giornaliero</h3></div>
+   <div className="panel-heading"><Icon name="chart"/><h3>Budget API giornaliero</h3></div>
    <p>Consumo rilevato da questa app. Prossimo azzeramento {formatDate(status.apiBudget.resetAt)}.</p>
    {status.apiBudget.buckets.map(bucket=><div key={bucket.bucket} className="member-row">
     <div className="member-info">
@@ -343,7 +346,7 @@ function App(){
    {!advisoryProfile&&tab==='tasks'&&<>
     <section className="hero-card inbox-summary"><div className="summary-title"><Icon name="clock" size={20}/><span>Da approvare</span></div><div className="hero-number"><strong>{pendingTasks.length}</strong><span>{pendingTasks.length===1?'modifica':'modifiche'}</span></div>{pendingTasks.length>0?<p className="summary-note">Le modifiche approvate vengono eseguite nel batch del lunedì.</p>:<p className="summary-note">Nessuna decisione in sospeso.</p>}</section>
     <div className="quick-stats"><button onClick={()=>setFilter('ongoing')}><Icon name="clock"/><strong>{ongoingTasks.length}</strong><span>In programma</span></button><button onClick={()=>setTab('results')}><Icon name="check"/><strong>{finished.filter(t=>['COMPLETED','SUCCEEDED'].includes(state(t))).length}</strong><span>Completate</span></button><button onClick={()=>setTab('results')}><Icon name="warning"/><strong>{attention}</strong><span>Da verificare</span></button></div>
-    <div className="section-title"><h2>Modifiche proposte</h2><small>{visible.length}</small></div><div className="chips">{([{id:'all',label:'Tutte'},{id:'pending',label:'Da approvare'},{id:'ongoing',label:'In programma'}] as const).map(f=><button key={f.id} aria-pressed={filter===f.id} className={filter===f.id?'active':''} onClick={()=>setFilter(f.id)}>{f.label}</button>)}</div>
+    <div className="section-title"><h2>Proposte</h2><small>{visible.length}</small></div><div className="chips">{([{id:'all',label:'Tutte'},{id:'pending',label:'Da approvare'},{id:'ongoing',label:'In programma'}] as const).map(f=><button key={f.id} aria-pressed={filter===f.id} className={filter===f.id?'active':''} onClick={()=>setFilter(f.id)}>{f.label}</button>)}</div>
     {visible.length? <div className="task-grid">{visible.map(t=><TaskCard key={t.id} t={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessuna modifica da approvare" message={latest?'Non ci sono modifiche automatiche in questa sezione.':'Il primo report sarà disponibile dopo l’esecuzione settimanale.'}/>}
    </>}
    {coverProfile&&tab==='tasks'&&<CoverAdvisor report={data.reports.find(r=>!!r.evidence?.thumbnailCandidates)||latest}/>}
@@ -353,12 +356,118 @@ function App(){
    </div>
    
   </main>
-  <nav className="bottom" aria-label="Navigazione principale">{([...(storyProfile?[{id:'tasks',icon:'clock',label:'Orari storie'}]:coverProfile?[{id:'tasks',icon:'film',label:'Copertine'}]:[{id:'tasks',icon:'home',label:'Proposte'},{id:'reports',icon:'chart',label:'Report'},{id:'results',icon:'check',label:'Risultati'}]),...(['simone','filippo'].includes(data.member.id)?[{id:'publications',icon:'film',label:'Nuove uscite'}]:[]),{id:'channel',icon:'channel',label:'Canale'},...(isAdmin?[{id:'settings',icon:'settings',label:'Admin'}]:[])] as {id:Tab;icon:string;label:string}[]).map(t=><button key={t.id} aria-current={tab===t.id||t.id==='channel'&&['comparison','suggestions'].includes(tab)?'page':undefined} className={tab===t.id||t.id==='channel'&&['comparison','suggestions'].includes(tab)?'active':''} onClick={()=>{if(tab!==t.id){setTab(t.id);window.scrollTo({top:0,behavior:'auto'})}setSelected(null);setConfirm(null);setError('')}}><Icon name={t.icon}/><span>{t.label}</span>{((t.id==='results'&&attention>0)||(t.id==='settings'&&config?.automationHealth.some(job=>job.blockedAt)))&&<b className="dot"/>}</button>)}</nav>
-  {selected&&<div className="overlay" onClick={()=>{if(!busy){setSelected(null);setConfirm(null)}}}><section role="dialog" aria-modal="true" aria-label="Dettaglio modifica" tabIndex={-1} className="sheet" onClick={e=>e.stopPropagation()}><div className="sheet-top"><span className="eyebrow">{kindLabel(selected)}</span><button aria-label="Chiudi dettaglio" className="icon-btn" onClick={()=>{setSelected(null);setConfirm(null)}}><Icon name="close"/></button></div><h2>{selected.title}</h2><span className={'pill '+tone(selected)}>{selected.status==='PENDING'&&expired(selected)?'Scaduta':selected.feedback.label}</span>{selected.kind==='VIDEO_THUMBNAIL'&&session.mode==='member'?<ThumbnailChoices task={selected} session={session} choice={coverChoice} onChoice={setCoverChoice} disabled={busy||!!confirm}/>:null}{selected.kind!=='VIDEO_THUMBNAIL'&&selected.beforeText!==null&&<div className="comparison"><small>{['COMMENT_REPLY','IG_COMMENT_REPLY','IG_COMMENT_HIDE'].includes(selected.kind)?'Commento originale':selected.kind==='VIDEO_TITLE'?'Titolo attuale':selected.kind==='VIDEO_DESCRIPTION'?'Descrizione attuale':'Situazione attuale'}</small><p className="preserve">{selected.beforeText}</p></div>}{selected.kind!=='VIDEO_THUMBNAIL'&&selected.afterText!==null&&<div className="comparison proposed"><small>{['COMMENT_REPLY','IG_COMMENT_REPLY'].includes(selected.kind)?'Risposta da pubblicare':selected.kind==='VIDEO_TITLE'?'Nuovo titolo':selected.kind==='VIDEO_DESCRIPTION'?'Nuova descrizione':'Modifica proposta'}</small><p className="preserve">{selected.afterText}</p></div>}<h3>Perché questa modifica</h3><p className="preserve">{selected.reason}</p>{!pending(selected)&&<div className="feedback"><Icon name={selected.feedback.attentionRequired?'warning':'check'}/><div><strong>{selected.feedback.label}</strong><p>{selected.feedback.message}</p></div></div>}<div className="dates"><div><span>Proposta</span><strong>{formatDate(selected.createdAt)}</strong></div><div><span>Scadenza decisione</span><strong>{formatDate(selected.expiresAt)}</strong></div>{selected.executionDueAt&&<div><span>{selected.executionRetryAt?'Nuovo tentativo':'Esecuzione prevista'}</span><strong>{formatDate(selected.executionRetryAt||selected.executionDueAt)}</strong></div>}{selected.completedAt&&<div><span>Esito registrato</span><strong>{formatDate(selected.completedAt)}</strong></div>}</div>{selected.kind!=='COMMENT_REPLY'&&selected.targetId!=='channel'&&/^[A-Za-z0-9_-]{11}$/.test(selected.targetId)&&<a className="secondary full" href={'https://www.youtube.com/watch?v='+encodeURIComponent(selected.targetId)} target="_blank" rel="noreferrer">Apri il video <Icon name="arrow"/></a>}{isAdmin?<div className="notice">Vista amministratore: solo il responsabile può approvare o scartare.</div>:confirm?<div className="confirmation"><strong>{confirm==='REJECTED'?'Scartare definitivamente questa proposta?':confirm==='DONE'?'Confermi di aver completato l’attività?':selected.kind==='VIDEO_THUMBNAIL'?'Approvi la copertina '+coverChoice+'?':'Approvi questa modifica esatta?'}</strong><p>{confirm==='REJECTED'?'Verrà eliminata dalla lista delle attività.':selected.kind==='MANUAL'?'L’attività rimane manuale.':selected.kind==='VIDEO_THUMBNAIL'?'Le altre due alternative verranno eliminate. La copertina scelta sarà pubblicata nel batch del lunedì, se attivo.':'Chewbecca Studio elaborerà la modifica nel prossimo batch, se l’automazione è attiva.'}</p><div className="two"><button className="secondary" disabled={busy} onClick={()=>setConfirm(null)}>Annulla</button><button className={confirm==='REJECTED'?'danger':'primary'} disabled={busy} onClick={()=>void decide()}>{busy?'Attendi…':'Conferma'}</button></div></div>:pending(selected)?<div className="two"><button className="secondary" onClick={()=>setConfirm('REJECTED')}>Scarta</button><button className="primary" disabled={selected.kind==='VIDEO_THUMBNAIL'&&!coverChoice} onClick={()=>setConfirm('APPROVED')}>{selected.kind==='VIDEO_THUMBNAIL'?'Approva '+(coverChoice||'alternativa'):'Approva'}</button></div>:selected.status==='APPROVED'&&selected.kind==='MANUAL'&&!expired(selected)?<div className="two"><button className="secondary" onClick={()=>setConfirm('REJECTED')}>Scarta</button><button className="primary" onClick={()=>setConfirm('DONE')}>Completata</button></div>:selected.status==='APPROVED'&&selected.executionDueAt&&Date.parse(selected.executionDueAt)>Date.now()?<button className="secondary full" onClick={()=>setConfirm('REJECTED')}>Revoca e scarta</button>:null}{error&&<div className="error" role="alert">{error}</div>}</section></div>}
+  <HubNavigation tab={tab} pendingCount={pendingTasks.length} attention={attention}
+   story={storyProfile} cover={coverProfile} publications={['simone','filippo'].includes(data.member.id)}
+   admin={isAdmin} blocked={!!config?.automationHealth.some(job=>job.blockedAt)}
+   onChange={next=>{setTab(next);window.scrollTo({top:0,behavior:'auto'});setSelected(null);setConfirm(null);setError('')}}/>
+  {selected&&<div className="overlay" onClick={()=>{if(!busy){setSelected(null);setConfirm(null)}}}>
+   <section role="dialog" aria-modal="true" aria-labelledby="task-dialog-title" tabIndex={-1}
+    className="sheet task-sheet" onClick={e=>e.stopPropagation()}>
+    <div className="sheet-body">
+     <header className="sheet-top"><span className="eyebrow">{kindLabel(selected)}</span>
+      <button aria-label="Chiudi dettaglio" className="icon-btn" disabled={busy}
+       onClick={()=>{setSelected(null);setConfirm(null)}}><Icon name="close"/></button>
+     </header>
+     <h2 id="task-dialog-title">{selected.title}</h2>
+     <span className={'pill '+tone(selected)}>{selected.status==='PENDING'&&expired(selected)?'Scaduta':selected.feedback.label}</span>
+     {selected.kind==='VIDEO_THUMBNAIL'&&session.mode==='member'&&
+      <ThumbnailChoices task={selected} session={session} choice={coverChoice} onChoice={setCoverChoice} disabled={busy||!!confirm}/>}
+     <div className="task-diff">
+      {selected.kind!=='VIDEO_THUMBNAIL'&&selected.beforeText!==null&&
+       <div className="comparison">
+        <small>{['COMMENT_REPLY','IG_COMMENT_REPLY','IG_COMMENT_HIDE'].includes(selected.kind)?'Commento originale':selected.kind==='VIDEO_TITLE'?'Titolo attuale':selected.kind==='VIDEO_DESCRIPTION'?'Descrizione attuale':'Situazione attuale'}</small>
+        <p className="preserve">{selected.beforeText}</p>
+       </div>}
+      {selected.kind!=='VIDEO_THUMBNAIL'&&selected.afterText!==null&&
+       <div className="comparison proposed">
+        <small>{['COMMENT_REPLY','IG_COMMENT_REPLY'].includes(selected.kind)?'Risposta da pubblicare':selected.kind==='VIDEO_TITLE'?'Nuovo titolo':selected.kind==='VIDEO_DESCRIPTION'?'Nuova descrizione':'Modifica proposta'}</small>
+        <p className="preserve">{selected.afterText}</p>
+       </div>}
+     </div>
+     <h3>Perché questa modifica</h3><p className="preserve">{selected.reason}</p>
+     {!pending(selected)&&<div className="feedback"><Icon name={selected.feedback.attentionRequired?'warning':'check'}/>
+      <div><strong>{selected.feedback.label}</strong><p>{selected.feedback.message}</p></div></div>}
+     <div className="dates">
+      <div><span>Proposta</span><strong>{formatDate(selected.createdAt)}</strong></div>
+      <div><span>Scadenza decisione</span><strong>{formatDate(selected.expiresAt)}</strong></div>
+      {selected.executionDueAt&&<div><span>{selected.executionRetryAt?'Nuovo tentativo':'Esecuzione prevista'}</span><strong>{formatDate(selected.executionRetryAt||selected.executionDueAt)}</strong></div>}
+      {selected.completedAt&&<div><span>Esito registrato</span><strong>{formatDate(selected.completedAt)}</strong></div>}
+     </div>
+     {selected.kind!=='COMMENT_REPLY'&&/^[A-Za-z0-9_-]{11}$/.test(selected.targetId)&&
+      <a className="secondary full" href={'https://www.youtube.com/watch?v='+encodeURIComponent(selected.targetId)}
+       target="_blank" rel="noreferrer">Apri il video <Icon name="arrow"/></a>}
+    </div>
+    <footer className="sheet-footer">
+     {isAdmin?<div className="notice">Solo il responsabile può approvare o scartare.</div>:confirm?
+      <div className="confirmation">
+       <strong>{confirm==='REJECTED'?'Scartare questa proposta?':confirm==='DONE'?'Confermi il completamento?':selected.kind==='VIDEO_THUMBNAIL'?'Approvi la copertina '+coverChoice+'?':'Approvi questa modifica?'}</strong>
+       <p>{confirm==='REJECTED'?'La proposta verrà rimossa dalla coda.':selected.kind==='MANUAL'?'L’attività rimane manuale.':selected.kind==='VIDEO_THUMBNAIL'?'La copertina verrà inviata nel prossimo batch attivo. Le altre alternative verranno rimosse.':'La modifica approvata verrà inviata nel prossimo batch attivo.'}</p>
+       <div className="two"><button className="secondary" disabled={busy} onClick={()=>setConfirm(null)}>Annulla</button>
+        <button className={confirm==='REJECTED'?'danger':'primary'} disabled={busy} onClick={()=>void decide()}>{busy?'Attendi…':'Conferma'}</button></div>
+      </div>:pending(selected)?<div className="two">
+       <button className="secondary" onClick={()=>setConfirm('REJECTED')}>Scarta</button>
+       <button className="primary" disabled={selected.kind==='VIDEO_THUMBNAIL'&&!coverChoice} onClick={()=>setConfirm('APPROVED')}>
+        <Icon name="check" size={17}/>{selected.kind==='VIDEO_THUMBNAIL'?'Approva '+(coverChoice||'alternativa'):'Approva'}
+       </button>
+      </div>:selected.status==='APPROVED'&&selected.kind==='MANUAL'&&!expired(selected)?<div className="two">
+       <button className="secondary" onClick={()=>setConfirm('REJECTED')}>Scarta</button>
+       <button className="primary" onClick={()=>setConfirm('DONE')}>Completata</button>
+      </div>:selected.status==='APPROVED'&&selected.executionDueAt&&Date.parse(selected.executionDueAt)>Date.now()?
+       <button className="secondary full" onClick={()=>setConfirm('REJECTED')}>Revoca e scarta</button>:null}
+     {error&&<div className="error" role="alert">{error}</div>}
+    </footer>
+   </section>
+  </div>}
   {toast&&<div className="toast" role="status"><Icon name="check"/>{toast}</div>}
  </div>
 }
-function TaskCard({t,onOpen}:{t:Task;onOpen:()=>void}){return <button className="task-card" onClick={onOpen}><div className="task-top"><div className="task-icon"><Icon name={t.kind==='MANUAL'?'spark':['COMMENT_REPLY','IG_COMMENT_REPLY','IG_COMMENT_HIDE'].includes(t.kind)?'users':'film'}/></div><div className="task-content"><span className="task-kind">{kindLabel(t)}</span><h3>{t.title}</h3></div><Icon name="arrow" size={19}/></div>{t.kind==='VIDEO_TITLE'&&t.afterText?<div className="title-preview"><small>TITOLO ATTUALE</small><p>{t.beforeText}</p><small>NUOVO TITOLO</small><p>{t.afterText}</p></div>:<p className="line-clamp">{t.reason}</p>}<div className="task-bottom"><span className={'pill '+tone(t)}>{t.status==='PENDING'&&expired(t)?'Scaduta':t.feedback.label}</span>{pending(t)?<span className={dayCount(t)<=2?'deadline urgent':'deadline'}><Icon name="clock" size={15}/>{dayCount(t)} g</span>:t.executionDueAt&&t.status==='APPROVED'?<span className="deadline"><Icon name="clock" size={15}/>{new Intl.DateTimeFormat('it-IT',{day:'numeric',month:'short',timeZone:'Europe/Rome'}).format(new Date(t.executionDueAt))}</span>:null}</div>{t.feedback.attentionRequired&&<div className="result-note">{t.feedback.message}</div>}</button>}
+function HubNavigation({tab,pendingCount,attention,story,cover,publications,admin,blocked,onChange}:{
+ tab:Tab;pendingCount:number;attention:number;story:boolean;cover:boolean;publications:boolean;
+ admin:boolean;blocked:boolean;onChange:(tab:Tab)=>void;
+}){
+ const [expanded,setExpanded]=useState(false);
+ const more=useRef<HTMLButtonElement>(null);
+ useEffect(()=>{
+  if(!expanded)return;
+  const close=(event:KeyboardEvent)=>{if(event.key==='Escape'){setExpanded(false);more.current?.focus()}};
+  document.addEventListener('keydown',close);
+  return ()=>document.removeEventListener('keydown',close);
+ },[expanded]);
+ const tabs:{id:Tab;icon:string;label:string;primary?:boolean}[]=[
+  {id:'tasks',icon:story?'clock':cover?'film':'home',label:story?'Storie':cover?'Copertine':'Proposte',primary:true},
+  ...(!story&&!cover?[{id:'results' as const,icon:'check',label:'Esiti',primary:true},{id:'reports' as const,icon:'chart',label:'Report'}]:[]),
+  ...(publications?[{id:'publications' as const,icon:'film',label:'Nuove uscite'}]:[]),
+  {id:'channel',icon:'channel',label:'Canale',primary:true},
+  ...(admin?[{id:'settings' as const,icon:'settings',label:'Admin'}]:[])
+ ];
+ const secondary=tabs.filter(item=>!item.primary);
+ const active=(id:Tab)=>tab===id||id==='channel'&&['comparison','suggestions'].includes(tab);
+ const choose=(id:Tab)=>{setExpanded(false);onChange(id)};
+ const indicator=(id:Tab)=>id==='settings'&&blocked||id==='results'&&attention>0;
+ return <>
+  {expanded&&<button className="nav-scrim" type="button" aria-label="Chiudi altre sezioni"
+   tabIndex={-1} onClick={()=>{setExpanded(false);more.current?.focus()}}/>}
+  <nav className="bottom hub-dock" aria-label="Navigazione principale">
+   {tabs.map(item=><button key={item.id} type="button" aria-current={active(item.id)?'page':undefined}
+    className={(active(item.id)?'active ':'')+(!item.primary?'dock-secondary':'')}
+    onClick={()=>choose(item.id)}>
+    <Icon name={item.icon}/><span>{item.label}</span>{indicator(item.id)&&<b className="dot"/>}
+    {item.id==='tasks'&&pendingCount>0&&<b className="dock-count" aria-label={pendingCount+' da approvare'}>{pendingCount}</b>}
+   </button>)}
+   {secondary.length>0&&<button ref={more} className={'dock-more '+(expanded||secondary.some(item=>active(item.id))?'active':'')}
+    type="button" aria-expanded={expanded} aria-controls={expanded?'hub-more':undefined} onClick={()=>setExpanded(!expanded)}>
+    <Icon name="menu"/><span>Altro</span>{blocked&&<b className="dot"/>}
+   </button>}
+  </nav>
+  {expanded&&<nav id="hub-more" className="hub-more" aria-label="Altre sezioni">
+   {secondary.map(item=><button key={item.id} type="button" className={active(item.id)?'active':''}
+    aria-current={active(item.id)?'page':undefined} onClick={()=>choose(item.id)}>
+    <Icon name={item.icon}/><span>{item.label}</span>{indicator(item.id)?<b className="dot"/>:<Icon name="arrow" size={17}/>}
+   </button>)}
+  </nav>}
+ </>;
+}
+function TaskCard({t,onOpen}:{t:Task;onOpen:()=>void}){return <button className={'task-card'+(pending(t)?' task-pending':'')+(isRelaunch(t)?' task-relaunch':'')} onClick={onOpen}><div className="task-top"><div className="task-icon"><Icon name={isRelaunch(t)?'link':t.kind==='MANUAL'?'spark':['COMMENT_REPLY','IG_COMMENT_REPLY','IG_COMMENT_HIDE'].includes(t.kind)?'users':'film'}/></div><div className="task-content"><span className="task-kind">{kindLabel(t)}</span><h3>{t.title}</h3></div><Icon name="arrow" size={19}/></div>{t.kind==='VIDEO_TITLE'&&t.afterText?<div className="title-preview"><small>TITOLO ATTUALE</small><p>{t.beforeText}</p><small>NUOVO TITOLO</small><p>{t.afterText}</p></div>:<p className="line-clamp">{t.reason}</p>}<div className="task-bottom"><span className={'pill '+tone(t)}>{t.status==='PENDING'&&expired(t)?'Scaduta':t.feedback.label}</span>{pending(t)?<span className={dayCount(t)<=2?'deadline urgent':'deadline'}><Icon name="clock" size={15}/>{dayCount(t)} g</span>:t.executionDueAt&&t.status==='APPROVED'?<span className="deadline"><Icon name="clock" size={15}/>{new Intl.DateTimeFormat('it-IT',{day:'numeric',month:'short',timeZone:'Europe/Rome'}).format(new Date(t.executionDueAt))}</span>:null}</div>{t.feedback.attentionRequired&&<div className="result-note">{t.feedback.message}</div>}</button>}
 function Empty({icon,title,message}:{icon:string;title:string;message:string}){return <div className="empty"><div className="empty-icon"><Icon name={icon} size={29}/></div><h3>{title}</h3><p>{message}</p></div>}
 type StorySlot={kind:string;time:string;samples:number;medianReach:number|null;confidence:string;basis:string};
 type StoryDay={date:string;weekday:string;slots:StorySlot[];note:string};

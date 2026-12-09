@@ -2,9 +2,15 @@ package it.chewbecca.youtubeanalytics.performance;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.chewbecca.youtubeanalytics.client.YouTubeStudioClient;
+import it.chewbecca.youtubeanalytics.client.YouTubeAnalyticsClient;
+import it.chewbecca.youtubeanalytics.client.YouTubeDataClient.VideoMetadata;
+import it.chewbecca.youtubeanalytics.config.YoutubeProperties;
+import it.chewbecca.youtubeanalytics.service.ShortsClassifier;
+import it.chewbecca.youtubeanalytics.service.YoutubeCatalogService;
 import it.chewbecca.youtubeanalytics.oauth.GoogleAccessTokenService;
 import org.junit.jupiter.api.Test;
 
+import java.time.*;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,6 +46,39 @@ class ChannelGrowthTest {
     @Test void genericFranchiseWordsDoNotCreateMatches() {
         assertThat(ChannelGrowthService.keywords("STAR WARS: la vera storia di THRAWN",List.of("Ahsoka","Star Wars")))
                 .contains("thrawn","ahsoka").doesNotContain("star","wars","storia");
+    }
+
+    @Test void relaunchOnlyUsesQualifiedSourceTrafficAndVerifiableSharedTopics() {
+        var clock = Clock.fixed(Instant.parse("2026-12-09T15:00:00Z"), ZoneOffset.UTC);
+        var catalog = mock(YoutubeCatalogService.class);
+        var analytics = mock(YouTubeAnalyticsClient.class);
+        var classifier = new ShortsClassifier(new YoutubeProperties(28, 180, true, LocalDate.of(2020, 9, 1), 50, List.of(), List.of()));
+        var service = new ChannelGrowthService(catalog, analytics, classifier, null, null, clock);
+        var source = video("fresh000001", "Ordine 66 nel Canon", "https://youtu.be/linked00001", "2026-11-29");
+        var old = video("older000001", "Chi è sopravvissuto all’Ordine 66", "", "2025-02-15");
+        var conflict = video("legend00001", "Ordine 66 in Legends", "", "2025-02-15");
+        var linked = video("linked00001", "I cloni dell’Ordine 66", "", "2025-03-16");
+        var broadMatch = video("broad000001", "Jedi e Sith nella storia di Star Wars", "", "2025-04-16");
+        var quiet = video("quiet000001", "Ordine 66 e i cloni", "", "2026-11-27");
+        when(catalog.videos()).thenReturn(List.of(source, old, conflict, linked, broadMatch, quiet));
+        var end = LocalDate.of(2026, 12, 6);
+        when(analytics.advisorViewTotals(anyList(), eq(end.minusDays(27)), eq(end)))
+                .thenReturn(Map.of(source.videoId(), 130L, quiet.videoId(), 12L));
+
+        var matches = service.relaunchCandidates(Set.of());
+        assertThat(matches).singleElement().satisfies(item -> {
+            assertThat(item.sourceId()).isEqualTo(source.videoId());
+            assertThat(item.destinationId()).isEqualTo(old.videoId());
+            assertThat(item.destinationViews()).isNull();
+            assertThat(item.common()).containsExactly("ordine66");
+        });
+        verify(analytics, times(1)).advisorViewTotals(anyList(), eq(end.minusDays(27)), eq(end));
+        assertThat(service.relaunchCandidates(Set.of(source.videoId()))).isEmpty();
+    }
+
+    private static VideoMetadata video(String id, String title, String description, String day) {
+        return new VideoMetadata(id, title, description, Instant.parse(day + "T12:00:00Z"), Duration.ofMinutes(8),
+                null, List.of(), "24", "none", "public", false, false, 0, 0, 0, true);
     }
 
     @Test void timedCaptionTranslationMustPreserveEveryCueBoundary() {
