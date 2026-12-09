@@ -35,7 +35,7 @@ public class GrowthHubStore {
     private final SecureRandom random = new SecureRandom();
     private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder(12);
     private final AtomicBoolean queueChanged=new AtomicBoolean(true);
-    private static final int MAX_PROPOSALS=10;
+    private static final int MAX_PROPOSALS=15;
 
     public GrowthHubStore(@Value("${app.growth-hub.jdbc-url:}") String url,
                           @Value("${app.growth-hub.username:}") String username,
@@ -415,7 +415,7 @@ public class GrowthHubStore {
 
     public void assertCanStage(Week week,String member,String key) {
         if(!canPropose(week,member,key))
-            throw new ResponseStatusException(CONFLICT,"Limite di 10 proposte, intervento già presente/scartato o periodo di osservazione di 14 giorni non concluso");
+            throw new ResponseStatusException(CONFLICT,"Limite di 15 proposte, intervento già presente/scartato o periodo di osservazione di 14 giorni non concluso");
     }
 
     private boolean unchangedExpired(String member,TaskInput input) {
