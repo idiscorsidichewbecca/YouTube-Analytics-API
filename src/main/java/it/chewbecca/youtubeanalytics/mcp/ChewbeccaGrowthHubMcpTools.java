@@ -126,14 +126,19 @@ public class ChewbeccaGrowthHubMcpTools {
                     return new Output(Map.of("file",name,"mimeType","image/jpeg","bytes",image.length,"source","classpath"),List.of(image),true);
                 }),
             tool.tool("chewbecca_hub_stage_thumbnail",DATA+"""
-                Registra tre immagini reali generate da ChatGPT per Filippo, video lungo pubblico, nessuna pubblicazione.
+                Registra immagini reali per Filippo, video lungo pubblico, nessuna pubblicazione.
                 Prima verifica metriche, stile ufficiale, miniatura corrente, storico e assenza di proposte concorrenti.
-                Tre JPEG distinti A/B/C, normalizzati a 1280x720 e compressi entro 400 KB. Massimo 30 immagini attive.
+                Allega tre JPEG distinti A/B/C oppure soltanto C quando è richiesta una sola alternativa.
+                Le immagini sono normalizzate a 1280x720 e compresse entro 400 KB. Massimo 30 immagini attive.
                 La scelta appartiene esclusivamente a Filippo autenticato. Non inventare file o conferme.
                 """,Map.of("week_id",text(),"video_id",text(),"reason",text(),"option_a",FILE_REF,"option_b",FILE_REF,"option_c",FILE_REF),
-                List.of("week_id","video_id","reason","option_a","option_b","option_c"),APPROVAL,true,args->{
+                List.of("week_id","video_id","reason","option_c"),APPROVAL,true,args->{
+                    boolean hasA=args.get("option_a")!=null, hasB=args.get("option_b")!=null;
+                    if(hasA!=hasB)throw new IllegalArgumentException("Allega A e B insieme, oppure soltanto C");
                     var images=new ArrayList<byte[]>();
-                    for(String key:FILE_KEYS)images.add(ThumbnailImages.boundedJpeg(download(files,args,key)));
+                    for(String key:hasA?FILE_KEYS:List.of("option_c")) {
+                        images.add(ThumbnailImages.boundedJpeg(download(files,args,key)));
+                    }
                     return out(hub.stageThumbnail(required(args,"week_id"),required(args,"video_id"),required(args,"reason"),images));
                 }),
             tool.tool("chewbecca_hub_stage_comment_action",DATA+"""
