@@ -44,6 +44,7 @@ public class GrowthHubCoordinator {
     private final GrowthHubInstagram instagram;
     private final GrowthHubApiBudget budget;
     private Instant nextScoreCheck=Instant.EPOCH;
+    private Instant nextDiscoveryCheck=Instant.EPOCH;
     private final Clock clock;
     private final boolean dryRun;
     private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor(
@@ -110,6 +111,7 @@ public class GrowthHubCoordinator {
         }
         if (Duration.between(refreshedQueue, clock.instant()).compareTo(Duration.ofHours(1)) >= 0) {
             store.recoverExecution();
+            store.recoverDiscovery();
             store.observeCompletedBatches();
             nextDue = store.nextDue();
             refreshedQueue = clock.instant();
@@ -127,15 +129,66 @@ public class GrowthHubCoordinator {
                 && (reportRetryAt == null || !now.toOffsetDateTime().isBefore(reportRetryAt))) {
             collectReport(key.get(), s);
         }
-        if (nextDue == null || clock.instant().isBefore(nextDue.toInstant())) return;
-        // claimNext checks the persisted pause before each action, including after a concurrent admin change.
-        for (int i = 0; i < 5 && memory.available(); i++) {
-            var next = store.claimNext();
-            if (next.isEmpty()) break;
-            budget.withinApprovedExecution(() -> execute(next.get()));
-            store.observeCompletedBatches();
+        if (nextDue != null && !clock.instant().isBefore(nextDue.toInstant())) {
+            // Approved work uses the reserve before the next editorial scan.
+            for (int i = 0; i < 5 && memory.available(); i++) {
+                var next = store.claimNext();
+                if (next.isEmpty()) break;
+                budget.withinApprovedExecution(() -> execute(next.get()));
+                store.observeCompletedBatches();
+            }
+            nextDue = store.nextDue();
         }
-        nextDue = store.nextDue();
+        if (!clock.instant().isBefore(nextDiscoveryCheck) && memory.available()) {
+            nextDiscoveryCheck = clock.instant().plus(Duration.ofMinutes(30));
+            store.openDiscoveryWeek(weekKey(now.toLocalDate())).ifPresent(this::discoverRelaunches);
+        }
+    }
+
+    private void discoverRelaunches(Week week) {
+        var claim = store.claimDiscovery();
+        if (claim.isEmpty()) return;
+        var slot = claim.get();
+        try {
+            var occupied = store.occupiedVideoSources();
+            occupied.addAll(edits.cooling());
+            var destinations = new HashSet<String>();
+            int staged = 0;
+            int attempts = 0;
+            for (var candidate : growth.relaunchCandidates(occupied)) {
+                if (staged >= 2 || attempts >= 4) break;
+                if (occupied.contains(candidate.sourceId()) || destinations.contains(candidate.destinationId())) continue;
+                attempts++;
+                String terms = String.join(", ", candidate.common()).replace("ordine66", "Ordine 66");
+                String history = candidate.destinationViews() == null ? "Vista recente dello storico non disponibile."
+                        : "Video storico: " + candidate.destinationViews() + " visualizzazioni nella stessa finestra.";
+                String reason = "Rilancio del catalogo. Il video recente ha " + candidate.sourceViews()
+                        + " visualizzazioni dal " + candidate.from() + " al " + candidate.to()
+                        + " e condivide con «" + candidate.destinationTitle() + "» questi temi nel titolo: " + terms + ". "
+                        + history + " Il collegamento offre un approfondimento pertinente da verificare prima di approvare.";
+                try {
+                    stageLinks(week.id(), candidate.sourceId(), List.of(candidate.destinationId()), reason);
+                    occupied.add(candidate.sourceId());
+                    destinations.add(candidate.destinationId());
+                    staged++;
+                } catch (ResponseStatusException rejected) {
+                    if (rejected.getStatusCode().value() != 409) throw rejected;
+                    if (!store.schedulingAllowed()) break;
+                } catch (IllegalArgumentException staleCandidate) {
+                    log.debug("growth_hub_discovery candidate no longer eligible");
+                }
+            }
+            store.finishDiscovery(slot, "SUCCEEDED", staged == 0 ? "NO_CANDIDATES" : null, slot.plusDays(2));
+        } catch (GrowthHubApiBudget.Deferred deferred) {
+            store.finishDiscovery(slot, "DEFERRED", "API_BUDGET", deferred.retryAt());
+        } catch (GoogleApiException error) {
+            boolean quota = YouTubeStudioClient.quota(error);
+            store.finishDiscovery(slot, quota ? "DEFERRED" : "FAILED", quota ? "API_BUDGET" : "DISCOVERY_UNAVAILABLE",
+                    quota ? budget.nextReset() : slot.plusDays(2));
+        } catch (RuntimeException error) {
+            store.finishDiscovery(slot, "FAILED", "DISCOVERY_UNAVAILABLE", slot.plusDays(2));
+            log.warn("growth_hub_discovery outcome=FAILED exception={}", error.getClass().getSimpleName());
+        }
     }
 
     static Optional<LocalDate> openReportSlot(ZonedDateTime time, Schedule schedule) {
@@ -251,7 +304,7 @@ public class GrowthHubCoordinator {
     public Task stageInstagramComment(String weekId,String media,String comment,String action,String reply,String reason) {
         var w=openWeek(weekId);
         store.assertCanStage(w,"matteo-galli","ig-comment:"+comment);
-        var draft=instagram.prepare(media,comment,action,reply);
+        var draft=budget.withinMetaCollection(()->instagram.prepare(media,comment,action,reply));
         return store.stage(w,"matteo-galli",instagramInput(draft,reason),draft);
     }
     public Task stageInstagramCaption(String weekId,String job,String caption,String reason) {

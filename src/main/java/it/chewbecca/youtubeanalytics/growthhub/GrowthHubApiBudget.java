@@ -13,6 +13,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Supplier;
 
 @Component
 @ConditionalOnProperty(name = "app.growth-hub.enabled", havingValue = "true")
@@ -28,7 +29,10 @@ public class GrowthHubApiBudget {
     private final int reportingLimit;
     private final int searchLimit;
     private final int uploadLimit;
+    private final int metaLimit;
+    private final int metaReserve;
     private final ThreadLocal<Boolean> approvedExecution = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> metaCollection = new ThreadLocal<>();
 
     public GrowthHubApiBudget(GrowthHubStore store, Clock clock,
             @Value("${app.growth-hub.api-budget.data-units:4000}") int dataLimit,
@@ -37,10 +41,13 @@ public class GrowthHubApiBudget {
             @Value("${app.growth-hub.api-budget.analytics-reserve:75}") int analyticsReserve,
             @Value("${app.growth-hub.api-budget.reporting-requests:160}") int reportingLimit,
             @Value("${app.growth-hub.api-budget.search-requests:25}") int searchLimit,
-            @Value("${app.growth-hub.api-budget.upload-requests:25}") int uploadLimit) {
+            @Value("${app.growth-hub.api-budget.upload-requests:25}") int uploadLimit,
+            @Value("${app.growth-hub.api-budget.meta-requests:180}") int metaLimit,
+            @Value("${app.growth-hub.api-budget.meta-reserve:40}") int metaReserve) {
         if (dataLimit <= 0 || dataReserve < 0 || dataReserve >= dataLimit
                 || analyticsLimit <= 0 || analyticsReserve < 0 || analyticsReserve >= analyticsLimit
-                || reportingLimit <= 0 || searchLimit <= 0 || uploadLimit <= 0) {
+                || reportingLimit <= 0 || searchLimit <= 0 || uploadLimit <= 0
+                || metaLimit <= 0 || metaReserve < 0 || metaReserve >= metaLimit) {
             throw new IllegalArgumentException("I limiti API devono essere positivi e le riserve inferiori ai limiti corrispondenti");
         }
         this.store = store;
@@ -52,14 +59,18 @@ public class GrowthHubApiBudget {
         this.reportingLimit = reportingLimit;
         this.searchLimit = searchLimit;
         this.uploadLimit = uploadLimit;
+        this.metaLimit = metaLimit;
+        this.metaReserve = metaReserve;
     }
 
     /** Charge once before each dispatch, including retries. No refund for an ambiguous network result. */
     public void reserve(URI uri, HttpMethod method) {
         var charge = charge(uri, method);
         if (charge == null) return;
+        boolean approved = Boolean.TRUE.equals(approvedExecution.get());
+        if (charge.bucket() == Bucket.META && !approved && !Boolean.TRUE.equals(metaCollection.get())) return;
         var day = day();
-        boolean ordinaryRead = HttpMethod.GET.equals(method) && !Boolean.TRUE.equals(approvedExecution.get());
+        boolean ordinaryRead = HttpMethod.GET.equals(method) && !approved;
         int limit = ordinaryRead ? standardLimit(charge.bucket()) : limit(charge.bucket());
         if (!store.reserveApiBudget(day, charge.bucket().name(), charge.units(), limit)) {
             throw new Deferred(charge.bucket(), nextReset(day));
@@ -72,6 +83,16 @@ public class GrowthHubApiBudget {
             action.run();
         } finally {
             approvedExecution.remove();
+        }
+    }
+
+    public <T> T withinMetaCollection(Supplier<T> request) {
+        if (Boolean.TRUE.equals(metaCollection.get())) return request.get();
+        metaCollection.set(true);
+        try {
+            return request.get();
+        } finally {
+            metaCollection.remove();
         }
     }
 
@@ -99,6 +120,7 @@ public class GrowthHubApiBudget {
         return switch (bucket) {
             case DATA -> dataLimit - dataReserve;
             case ANALYTICS -> analyticsLimit - analyticsReserve;
+            case META -> metaLimit - metaReserve;
             default -> limit(bucket);
         };
     }
@@ -110,11 +132,15 @@ public class GrowthHubApiBudget {
             case REPORTING -> reportingLimit;
             case SEARCH -> searchLimit;
             case UPLOAD -> uploadLimit;
+            case META -> metaLimit;
         };
     }
 
     static Charge charge(URI uri, HttpMethod method) {
         String host = uri.getHost();
+        if (("graph.facebook.com".equals(host) || "graph.instagram.com".equals(host))
+                && !uri.getPath().contains("/oauth/") && !uri.getPath().endsWith("/debug_token"))
+            return new Charge(Bucket.META, 1);
         if ("youtubeanalytics.googleapis.com".equals(host)) return new Charge(Bucket.ANALYTICS, 1);
         if ("youtubereporting.googleapis.com".equals(host)) return new Charge(Bucket.REPORTING, 1);
         if (!"www.googleapis.com".equals(host)) return null;
@@ -137,7 +163,7 @@ public class GrowthHubApiBudget {
         return new Charge(Bucket.DATA, read ? 1 : 50);
     }
 
-    enum Bucket { DATA, ANALYTICS, REPORTING, SEARCH, UPLOAD }
+    enum Bucket { DATA, ANALYTICS, REPORTING, SEARCH, UPLOAD, META }
     record Charge(Bucket bucket, int units) {}
     record Usage(Bucket bucket, int used, int limit, int standardLimit) {}
     record Snapshot(LocalDate quotaDay, OffsetDateTime resetAt, List<Usage> buckets) {}
@@ -145,10 +171,16 @@ public class GrowthHubApiBudget {
     /** This request was rejected locally, before any provider mutation could occur. */
     public static final class Deferred extends GoogleApiException {
         private final OffsetDateTime retryAt;
+        private final Bucket bucket;
 
         Deferred(Bucket bucket, OffsetDateTime retryAt) {
-            super(429, "budget locale YouTube " + bucket + " fino a " + retryAt, "");
+            super(429, "budget API", "");
+            this.bucket = bucket;
             this.retryAt = retryAt;
+        }
+
+        @Override public String getMessage() {
+            return "Budget API locale " + bucket + " esaurito fino a " + retryAt;
         }
 
         public OffsetDateTime retryAt() {

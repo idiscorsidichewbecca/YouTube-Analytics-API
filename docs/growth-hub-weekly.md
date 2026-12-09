@@ -14,14 +14,16 @@ Default admin schedule: Sunday 15:00, next day 07:00, Europe/Rome. Initially dis
 
 ## Automation health and API budget
 
-Apply [growth-hub-v8.sql](growth-hub-v8.sql) to the dedicated PostgreSQL database before deploying this version. The migration is additive. The separate H2 database is unaffected.
+Apply [growth-hub-v8.sql](growth-hub-v8.sql) and then [growth-hub-v9.sql](growth-hub-v9.sql) to the dedicated PostgreSQL database before deploying this version. The migration is additive. The separate H2 database is unaffected.
 
 - The Hub counts application requests before sending them. The YouTube Data API, Analytics, Reporting, search and upload have separate counters. The day resets at midnight in America/Los_Angeles. Approved executions and API writes can use the Data API and Analytics reserves.
 - Default local ceilings are 4,000 Data units (1,000 reserved), 450 Analytics requests (75 reserved), 160 Reporting requests, 25 search requests and 25 upload initiations. These are starting settings for this deployment. Adjust `GROWTH_HUB_DATA_UNITS`, `GROWTH_HUB_DATA_RESERVE`, `GROWTH_HUB_ANALYTICS_REQUESTS`, `GROWTH_HUB_ANALYTICS_RESERVE`, `GROWTH_HUB_REPORTING_REQUESTS`, `GROWTH_HUB_SEARCH_REQUESTS` and `GROWTH_HUB_UPLOAD_REQUESTS` after comparing measured application use with the project's actual allocations and other clients. The panel shows application use, not the Google Cloud project's aggregate consumption.
 - A local quota deferral is not a failed run. The report can resume before the week's existing execution deadline. An approved action rejected locally before dispatch remains approved and is retried after reset where the provider draft is still safely reusable.
 - Three consecutive failed report runs or three failed execution batches trigger a persistent pause for new scheduled Growth Hub collections and applications. Successful runs reset the series for their phase. A dry run and local quota wait do not reset or increment the failure series. Admin can remove the pause explicitly. In-flight provider calls may complete.
 - The admin state and `chewbecca_hub_status` expose `schedulingAllowed`, `automationHealth` and `apiBudget`. Any externally managed Growth Hub schedule should check `schedulingAllowed` before doing work and stop when it is false. Changing or resuming this app's scheduler does not edit those schedules.
-- The weekly approval schedule is independent from any future discovery job that runs every two days. The daily budget still applies on heavy collection days.
+- The weekly editorial automation waits for the current ISO week's report before collecting. Discovery of catalog relaunches has its own persistent 48-hour interval and only runs while that week's approval queue is open. It starts with catalog metadata, queries views for at most 60 shortlisted IDs in one batch, and stages at most two verifiable links for Nicola. The existing member approval and publication batch apply.
+- Growth Hub Instagram collection and approved Meta actions have a separate local budget of 180 requests with 40 reserved. Set `GROWTH_HUB_META_REQUESTS` and `GROWTH_HUB_META_RESERVE` to fit the operating budget. This is a local quota for the Growth Hub; unrelated Reel and Story publication workflows keep their existing behavior.
+- Three consecutive failed discovery runs also trip the same protection. A deferral resumes at the next local quota reset, without incrementing the failure streak.
 
 ## Frontend REST contract
 

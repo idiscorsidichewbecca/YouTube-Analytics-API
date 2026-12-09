@@ -54,6 +54,8 @@ app:
       reporting-requests: ${GROWTH_HUB_REPORTING_REQUESTS:160}
       search-requests: ${GROWTH_HUB_SEARCH_REQUESTS:25}
       upload-requests: ${GROWTH_HUB_UPLOAD_REQUESTS:25}
+      meta-requests: ${GROWTH_HUB_META_REQUESTS:180}
+      meta-reserve: ${GROWTH_HUB_META_RESERVE:40}
   community:
     enabled: ${APP_COMMUNITY_ENABLED:false}
     dry-run: ${APP_COMMUNITY_DRY_RUN:true}
