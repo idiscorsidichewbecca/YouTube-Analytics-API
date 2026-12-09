@@ -17,6 +17,12 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
+import org.springframework.jdbc.core.JdbcOperations;
+import org.springframework.security.oauth2.server.authorization.JdbcOAuth2AuthorizationService;
+import org.springframework.security.oauth2.server.authorization.JdbcOAuth2AuthorizationConsentService;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationConsentService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -106,18 +112,50 @@ public class ChewbeccaMcpOAuthConfig {
     }
 
     @Bean
-    RegisteredClientRepository registeredClientRepository(@Value("${app.mcp.redirect-uri}") String redirect) {
-        RegisteredClient client = RegisteredClient.withId(UUID.nameUUIDFromBytes("chewbecca-chatgpt".getBytes()).toString())
+    RegisteredClientRepository registeredClientRepository(
+            @Value("${app.mcp.redirect-uri}") String redirect,
+            @Value("${MCP_CLIENT_SECRET_HASH:}") String secretHash) {
+        RegisteredClient.Builder client = RegisteredClient.withId(
+                UUID.nameUUIDFromBytes("chewbecca-chatgpt".getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString())
             .clientId("chewbecca-chatgpt")
-            .clientAuthenticationMethod(ClientAuthenticationMethod.NONE)
             .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
             .redirectUri(redirect)
             .scope("shorts:read")
             .scope("shorts:write")
             .clientSettings(ClientSettings.builder().requireProofKey(true).requireAuthorizationConsent(true).build())
-            .tokenSettings(TokenSettings.builder().accessTokenTimeToLive(Duration.ofMinutes(30)).build())
-            .build();
-        return new InMemoryRegisteredClientRepository(client);
+            .tokenSettings(TokenSettings.builder()
+                .accessTokenTimeToLive(Duration.ofMinutes(30))
+                .refreshTokenTimeToLive(Duration.ofDays(30))
+                .reuseRefreshTokens(false)
+                .build());
+        // SAS does not issue refresh tokens to public clients. Keep the legacy
+        // public mode only until ChatGPT is configured as a confidential client.
+        if (secretHash == null || secretHash.isBlank()) {
+            client.clientAuthenticationMethod(ClientAuthenticationMethod.NONE);
+        } else {
+            if (!secretHash.matches("\\{bcrypt\\}\\$2[aby]\\$\\d{2}\\$[./A-Za-z0-9]{53}")) {
+                throw new IllegalStateException("MCP_CLIENT_SECRET_HASH must be a {bcrypt} encoded secret");
+            }
+            client.clientSecret(secretHash)
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
+                .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN);
+        }
+        return new InMemoryRegisteredClientRepository(client.build());
+    }
+
+    @Bean
+    @DependsOnDatabaseInitialization
+    OAuth2AuthorizationService mcpAuthorizationService(JdbcOperations jdbc,
+            RegisteredClientRepository clients) {
+        return new JdbcOAuth2AuthorizationService(jdbc, clients);
+    }
+
+    @Bean
+    @DependsOnDatabaseInitialization
+    OAuth2AuthorizationConsentService mcpAuthorizationConsentService(JdbcOperations jdbc,
+            RegisteredClientRepository clients) {
+        return new JdbcOAuth2AuthorizationConsentService(jdbc, clients);
     }
 
     @Bean
