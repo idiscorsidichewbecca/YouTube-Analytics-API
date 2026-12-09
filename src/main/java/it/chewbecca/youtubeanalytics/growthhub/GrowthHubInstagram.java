@@ -62,6 +62,32 @@ public class GrowthHubInstagram {
         }).toList();
         return Map.of("items",items,"page",page,"totalPages",r.totalPages(),"totalElements",r.totalElements(),"warnings",r.warnings(),"note","Catalogo limitato alla copertura del client; metriche del singolo Reel lifetime alla rilevazione.");
     }
+    /** Exact source hashes for future uploads; older filename matches are candidates only. */
+    public Map<String,Object> pairs(){
+        var exact=localDb.query("""
+            select y.youtube_video_id, i.media_id, y.title, y.publish_at, i.publish_at
+            from short_publication_drafts y join ig_reel_schedule i on i.source_hash=y.source_hash
+            where i.account_id=? and i.state='PUBLISHED' and i.media_id is not null
+              and y.status='SCHEDULED' and y.youtube_video_id is not null and y.publish_at<=?
+              and (select count(*) from short_publication_drafts yy where yy.source_hash=y.source_hash and yy.youtube_video_id is not null)=1
+            order by y.publish_at desc limit 30
+            """,(r,n)->Map.of("youtubeId",r.getString(1),"instagramId",r.getString(2),"title",r.getString(3),
+                "youtubePublishedAt",r.getObject(4,OffsetDateTime.class).toString(),"instagramScheduledAt",r.getObject(5,OffsetDateTime.class).toString(),"evidence","Identico SHA-256 del file originale"),owner(),OffsetDateTime.now(clock));
+        var candidates=localDb.query("""
+            select y.youtube_video_id,i.media_id,y.title,b.filename,y.publish_at,i.publish_at
+            from short_publication_drafts y join ig_reel_batch_draft b on b.filename=y.batch_filename
+            join ig_reel_schedule i on i.id=b.reel_id and i.account_id=b.account_id
+            where i.account_id=? and i.state='PUBLISHED' and i.media_id is not null
+              and y.status='SCHEDULED' and y.youtube_video_id is not null and y.publish_at<=?
+              and y.source_hash is null
+              and (select count(*) from short_publication_drafts yy where yy.batch_filename=y.batch_filename and yy.youtube_video_id is not null)=1
+              and (select count(*) from ig_reel_batch_draft bb where bb.account_id=b.account_id and bb.filename=b.filename and bb.reel_id is not null)=1
+            order by y.publish_at desc limit 30
+            """,(r,n)->Map.of("youtubeId",r.getString(1),"instagramId",r.getString(2),"title",r.getString(3),
+                "filename",r.getString(4),"youtubePublishedAt",r.getObject(5,OffsetDateTime.class).toString(),"instagramScheduledAt",r.getObject(6,OffsetDateTime.class).toString()),owner(),OffsetDateTime.now(clock));
+        return Map.of("verifiedSourcePairs",exact,"historicalCandidates",candidates,
+            "note","Verifica proprietà YouTube, stato pubblico, timestamp Meta reale e contesto prima del confronto. Il solo filename storico non prova identità del contenuto.");
+    }
     public Map<String,Object> reelInsights(String media){
         var r=ownedReel(media);var m=analytics.mediaInsights(media,"views,reach,likes,comments,saved,shares,total_interactions,ig_reels_avg_watch_time,ig_reels_video_view_total_time");
         return Map.of("media",r,"metrics",m.metrics(),"warnings",m.warnings(),"observedAt",clock.instant(),"window","LIFETIME","watchTimeUnit","milliseconds");
