@@ -19,8 +19,9 @@ public class GrowthHubInstagram {
     private final MetaGraphClient graph;
     private final InstagramAnalyticsService analytics;
     private final Clock clock;
-    public GrowthHubInstagram(MetaAccessTokenService tokens,MetaGraphClient graph,InstagramAnalyticsService analytics,Clock clock){
-        this.tokens=tokens;this.graph=graph;this.analytics=analytics;this.clock=clock;
+    private final org.springframework.jdbc.core.JdbcTemplate localDb;
+    public GrowthHubInstagram(MetaAccessTokenService tokens,MetaGraphClient graph,InstagramAnalyticsService analytics,Clock clock,org.springframework.jdbc.core.JdbcTemplate localDb){
+        this.tokens=tokens;this.graph=graph;this.analytics=analytics;this.clock=clock;this.localDb=localDb;
     }
     private static String id(String value){
         if(value==null||!value.matches("[0-9]{5,32}"))throw new IllegalArgumentException("ID Instagram non valido");
@@ -110,6 +111,35 @@ public class GrowthHubInstagram {
             if(username().equalsIgnoreCase(r.path("username").asText()))return true;
         }
         return false;
+    }
+    public record CaptionDraft(String id,String owner,String jobId,String before,String after){}
+    public CaptionDraft prepareCaption(String job,String caption,OffsetDateTime executeAt){
+        if(job==null||!job.matches("[a-f0-9-]{36}"))throw new IllegalArgumentException("ID programmazione non valido");
+        String after=Objects.toString(caption,"").strip();
+        if(after.isBlank()||after.codePointCount(0,after.length())>2200)throw new IllegalArgumentException("Caption: massimo 2200 caratteri");
+        String account=owner();
+        var rows=localDb.query("""
+            select caption from ig_reel_schedule where id=? and account_id=? and state='SCHEDULED'
+              and container_id is null and next_attempt_at>? and publish_at>?
+            """,(r,n)->r.getString(1),job,account,executeAt.plusMinutes(5),executeAt.plusHours(1));
+        if(rows.size()!=1||rows.getFirst().equals(after))throw new IllegalArgumentException("Reel non modificabile nella prossima finestra o caption invariata");
+        return new CaptionDraft(UUID.randomUUID().toString(),account,job,rows.getFirst(),after);
+    }
+    public Map<String,Object> applyCaption(CaptionDraft d,boolean dryRun){
+        if(!owner().equals(d.owner()))return Map.of("status","STALE");
+        var now=OffsetDateTime.now(clock);
+        if(dryRun){
+            var count=localDb.queryForObject("""
+                select count(*) from ig_reel_schedule where id=? and account_id=? and state='SCHEDULED'
+                  and container_id is null and caption=? and next_attempt_at>? and publish_at>?
+                """,Integer.class,d.jobId(),d.owner(),d.before(),now,now);
+            return Map.of("status",Integer.valueOf(1).equals(count)?"DRY_RUN":"STALE");
+        }
+        int changed=localDb.update("""
+            update ig_reel_schedule set caption=? where id=? and account_id=? and state='SCHEDULED'
+              and container_id is null and caption=? and next_attempt_at>? and publish_at>?
+            """,d.after(),d.jobId(),d.owner(),d.before(),now,now);
+        return changed==1?Map.of("status","APPLIED","providerId",d.jobId()):Map.of("status","STALE");
     }
     public record Draft(String id,String owner,String media,String comment,String action,String before,String after){}
     public Draft prepare(String media,String comment,String action,String reply){
