@@ -42,13 +42,14 @@ public class GrowthHubCoordinator {
     private final GrowthHubMemoryGuard memory;
     private final GrowthHubChannelScore channelScore;
     private final GrowthHubInstagram instagram;
+    private final GrowthHubApiBudget budget;
     private Instant nextScoreCheck=Instant.EPOCH;
     private final Clock clock;
     private final boolean dryRun;
     private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().daemon(true).name("growth-hub-worker").factory());
-    private volatile Schedule config;
     private LocalDate lastAttemptedWeek;
+    private OffsetDateTime reportRetryAt;
     private LocalDate lastMaintenance;
     private Instant refreshedQueue=Instant.EPOCH;
     private OffsetDateTime nextDue;
@@ -56,19 +57,27 @@ public class GrowthHubCoordinator {
     public GrowthHubCoordinator(GrowthHubStore store,GrowthHubReportBuilder reports,PerformanceAdvisor advisor,
                                 VideoOptimizationService edits,CommunityManager community,GrowthHubMemoryGuard memory,
                                 Clock clock,@Value("${app.growth-hub.dry-run:true}") boolean dryRun,
-                                GrowthChannelChanges changes,TimedCaptionGrowthService captions,ChannelGrowthService growth,GrowthHubChannelScore channelScore,GrowthHubInstagram instagram) {
+                                GrowthChannelChanges changes,TimedCaptionGrowthService captions,ChannelGrowthService growth,GrowthHubChannelScore channelScore,GrowthHubInstagram instagram,GrowthHubApiBudget budget) {
         this.store=store;this.reports=reports;this.advisor=advisor;this.edits=edits;
-        this.community=community;this.memory=memory;this.clock=clock;this.dryRun=dryRun;this.changes=changes;this.captions=captions;this.growth=growth;this.channelScore=channelScore;this.instagram=instagram;
+        this.community=community;this.memory=memory;this.clock=clock;this.dryRun=dryRun;this.changes=changes;this.captions=captions;this.growth=growth;this.channelScore=channelScore;this.instagram=instagram;this.budget=budget;
     }
 
     @PostConstruct void start() { worker.scheduleWithFixedDelay(this::safeTick,10,60,TimeUnit.SECONDS); }
     @PreDestroy void stop() { worker.shutdownNow(); }
 
     public Schedule schedule() { return store.schedule(); }
-    public Schedule updateSchedule(Schedule next) { var saved=store.updateSchedule(next);config=saved;return saved; }
+    public Map<String,Object> resumeAutomation() {
+        store.resumeAutomation();
+        return status();
+    }
+    public Schedule updateSchedule(Schedule next) { return store.updateSchedule(next); }
     public Map<String,Object> status() {
-        return Map.of("schedule",store.schedule(),"timezone","Europe/Rome","weeks",store.weeks(),
+        var schedule = store.schedule();
+        var health = store.automationHealth();
+        return Map.of("schedule",schedule,"timezone","Europe/Rome","weeks",store.weeks(),
                 "dryRun",dryRun,"workerCount",1,"chunkSize",5,
+                "automationHealth", health, "apiBudget", budget.snapshot(),
+                "schedulingAllowed", schedule.enabled() && health.stream().noneMatch(job -> job.blockedAt() != null),
                 "note","L'orario configurato vale per i prossimi report; le scadenze già salvate sono immutabili.");
     }
 
@@ -96,50 +105,87 @@ public class GrowthHubCoordinator {
     }
     void tick() {
         var now=clock.instant().atZone(ROME);
-        if(config==null)config=store.schedule();
         if(!now.toLocalDate().equals(lastMaintenance)) {
             store.maintenance();lastMaintenance=now.toLocalDate();
         }
-        if(Duration.between(refreshedQueue,clock.instant()).compareTo(Duration.ofHours(1))>=0) {
-            store.recoverExecution();nextDue=store.nextDue();refreshedQueue=clock.instant();
+        if (Duration.between(refreshedQueue, clock.instant()).compareTo(Duration.ofHours(1)) >= 0) {
+            store.recoverExecution();
+            store.observeCompletedBatches();
+            nextDue = store.nextDue();
+            refreshedQueue = clock.instant();
         }
-        if(store.consumeQueueChange())nextDue=store.nextDue();
-        // A disabled admin schedule pauses both collection and execution; no action bypasses this setting.
-        var s=config;
-        if(!s.enabled()||!memory.available())return;
-        if(!clock.instant().isBefore(nextScoreCheck)) {
-            nextScoreCheck=clock.instant().plus(Duration.ofHours(6));
-            try{channelScore.refreshIfNeeded();}catch(RuntimeException e){log.warn("growth_hub_score unavailable exception={}",e.getClass().getSimpleName());}
+        if (store.consumeQueueChange()) nextDue = store.nextDue();
+        var s = store.schedule();
+        if (!s.enabled() || !store.schedulingAllowed() || !memory.available()) return;
+        if (!clock.instant().isBefore(nextScoreCheck)) {
+            nextScoreCheck = clock.instant().plus(Duration.ofHours(6));
+            try { channelScore.refreshIfNeeded(); }
+            catch (RuntimeException e) { log.warn("growth_hub_score unavailable exception={}", e.getClass().getSimpleName()); }
         }
-        var key=weekKey(now.toLocalDate());
-        var scheduled=scheduledAt(key,s);
-        var execute=executionAt(key,s);
-        if(now.toLocalDate().equals(scheduled.toLocalDate())&&!now.toInstant().isBefore(scheduled.toInstant())
-                &&now.toInstant().isBefore(execute.toInstant())&&!key.equals(lastAttemptedWeek)) {
-            var maybe=store.startWeek(key,scheduled,execute,advisor.channel());
-            lastAttemptedWeek=key;
-            if(maybe.isPresent()) {
-                var week=maybe.get();
-                try { store.finishWeek(week.id(),reports.generate(week)); }
-                catch(RuntimeException e) {
-                    store.finishWeek(week.id(),"FAILED");
-                    log.warn("growth_hub_generate outcome=FAILED exception={}",e.getClass().getSimpleName());
+        var key = openReportSlot(now, s);
+        if (key.isPresent() && !key.get().equals(lastAttemptedWeek)
+                && (reportRetryAt == null || !now.toOffsetDateTime().isBefore(reportRetryAt))) {
+            collectReport(key.get(), s);
+        }
+        if (nextDue == null || clock.instant().isBefore(nextDue.toInstant())) return;
+        // claimNext checks the persisted pause before each action, including after a concurrent admin change.
+        for (int i = 0; i < 5 && memory.available(); i++) {
+            var next = store.claimNext();
+            if (next.isEmpty()) break;
+            budget.withinApprovedExecution(() -> execute(next.get()));
+            store.observeCompletedBatches();
+        }
+        nextDue = store.nextDue();
+    }
+
+    static Optional<LocalDate> openReportSlot(ZonedDateTime time, Schedule schedule) {
+        var now = time.withZoneSameInstant(ROME).toOffsetDateTime();
+        var key = weekKey(now.toLocalDate());
+        if (now.isBefore(scheduledAt(key, schedule))) key = key.minusWeeks(1);
+        return now.isBefore(executionAt(key, schedule)) ? Optional.of(key) : Optional.empty();
+    }
+
+    private void collectReport(LocalDate key, Schedule schedule) {
+        var slot = scheduledAt(key, schedule);
+        lastAttemptedWeek = key;
+        reportRetryAt = null;
+        final String channel;
+        try {
+            channel = advisor.channel();
+        } catch (YoutubeNotConnectedException error) {
+            store.recordAutomationRun("REPORT", slot, "FAILED", "NOT_CONNECTED");
+            return;
+        }
+        var week = store.startWeek(key, slot, executionAt(key, schedule), channel);
+        if (week.isEmpty()) {
+            store.reportRetryAt(key).ifPresent(retry -> {
+                if (retry.toInstant().isAfter(clock.instant()) && retry.isBefore(executionAt(key, schedule))) {
+                    reportRetryAt = retry;
+                    lastAttemptedWeek = null;
                 }
+            });
+            return;
+        }
+        var opened = week.get();
+        try {
+            String status = reports.generate(opened);
+            store.finishWeek(opened, status, "READY".equals(status) ? null : "PARTIAL".equals(status) ? "PARTIAL_SOURCES" : "REPORT_UNAVAILABLE");
+        } catch (GrowthHubApiBudget.Deferred deferred) {
+            store.recordDeferredReport(opened.id(), slot, deferred.retryAt());
+            if (deferred.retryAt().isBefore(opened.executeAt())) {
+                reportRetryAt = deferred.retryAt();
+                lastAttemptedWeek = null;
             }
-            nextDue=store.nextDue();
+        } catch (RuntimeException error) {
+            store.finishWeek(opened, "FAILED", "REPORT_UNAVAILABLE");
+            log.warn("growth_hub_generate outcome=FAILED exception={}", error.getClass().getSimpleName());
         }
-        if(nextDue==null||clock.instant().isBefore(nextDue.toInstant()))return;
-        // The worker never overlaps itself. No image, MP4 or unbounded task payload is read here.
-        for(int i=0;i<5;i++) {
-            if(!config.enabled()||!memory.available())return;
-            var next=store.claimNext();
-            if(next.isEmpty()) {nextDue=store.nextDue();return;}
-            execute(next.get());
-        }
-        nextDue=store.nextDue();
+        nextDue = store.nextDue();
     }
 
     private Week openWeek(String id) {
+        if (store.automationHealth().stream().anyMatch(job -> job.blockedAt() != null))
+            throw new ResponseStatusException(CONFLICT,"Automazioni bloccate. Verifica il pannello Admin.");
         var w=store.week(id);
         if(!List.of("READY","PARTIAL").contains(w.status())||!clock.instant().isBefore(w.executeAt().toInstant()))
             throw new ResponseStatusException(CONFLICT,"Settimana non aperta per nuove proposte");
@@ -335,12 +381,18 @@ public class GrowthHubCoordinator {
                 }
             } else if(supportsAction(t.memberId(),t.kind())&&t.kind().equals("COMMENT_REPLY")) {
                 var draft=community.preview(t.sourceId());
-                if(draft.revision()!=t.sourceRevision()||draft.items().size()!=1
+                boolean retryAfterQuota = "API_BUDGET".equals(t.resultCode());
+                if (!(draft.revision() == t.sourceRevision() || (retryAfterQuota && draft.revision() == t.sourceRevision() + 1))
+                        ||draft.items().size()!=1
                         ||!Objects.equals(draft.items().getFirst().original(),t.beforeText())
                         ||!Objects.equals(draft.items().getFirst().threadId(),t.targetId())) {
                     state="STALE";code="DRAFT_CHANGED";
                 }else {
-                    var r=community.publishDashboardApproved(t.sourceId(),t.sourceRevision(),t.afterText(),dryRun);
+                    var r=community.publishDashboardApproved(t.sourceId(),t.sourceRevision(),t.afterText(),dryRun,retryAfterQuota);
+                    if (r.quotaReached()) {
+                        store.deferTask(t, budget.nextReset());
+                        return;
+                    }
                     code=r.outcomes().isEmpty()?"NO_OUTCOME":r.outcomes().getFirst().status();
                     state=switch(code) {
                         case "PUBLISHED" -> "APPLIED";
@@ -385,13 +437,17 @@ public class GrowthHubCoordinator {
                     state=switch(code){case "APPLIED","ACCEPTED" -> "APPLIED";case "DRY_RUN" -> "DRY_RUN";default -> "UNKNOWN";};
                 }
             }else {state="STALE";code="UNSUPPORTED_ACTION";}
+        } catch (GrowthHubApiBudget.Deferred deferred) {
+            store.deferTask(t, deferred.retryAt());
+            return;
         }catch(RuntimeException|java.io.IOException e) {
             // Conservative: the downstream call may have reached YouTube. Human review, never automatic retry.
             log.warn("growth_hub_execute task={} exception={}",t.id(),e.getClass().getSimpleName());
             if(e instanceof YoutubeNotConnectedException) {
                 state="FAILED";code="NOT_CONNECTED";
             } else if(e instanceof GoogleApiException google && YouTubeStudioClient.quota(google)) {
-                state="FAILED";code="QUOTA";
+                store.deferTask(t, budget.nextReset());
+                return;
             } else if(e instanceof GoogleApiException google && (google.getStatusCode()==401||google.getStatusCode()==403)) {
                 state="FAILED";code="AUTHORIZATION";
             } else if(e instanceof GoogleApiException google && google.getStatusCode()==404) {

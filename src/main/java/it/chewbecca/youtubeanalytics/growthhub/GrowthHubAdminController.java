@@ -31,6 +31,10 @@ public class GrowthHubAdminController {
     }
     @GetMapping("/status")
     public ResponseEntity<?> status(Authentication auth) { admin(auth);return response(coordinator.status()); }
+    @PostMapping("/automation/resume")
+    public ResponseEntity<?> resumeAutomation(Authentication auth,@RequestHeader("X-Growth-Admin") String header) {
+        mutate(auth,header);return response(coordinator.resumeAutomation());
+    }
     @GetMapping("/members")
     public ResponseEntity<?> members(Authentication auth) { admin(auth);return response(store.members()); }
     @GetMapping("/members/{id}/overview")

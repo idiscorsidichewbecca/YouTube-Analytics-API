@@ -103,6 +103,16 @@ class GrowthHubCoordinatorTest {
         assertThat(GrowthHubCoordinator.nextExecution(OffsetDateTime.parse("2026-12-14T19:01:00+01:00"),schedule))
             .isEqualTo(OffsetDateTime.parse("2026-12-21T19:00:00+01:00"));
     }
+    @Test void missedReportCanBeCollectedUntilTheOriginalExecutionWindow() {
+        var schedule = new Schedule(3, LocalTime.of(17, 0), LocalTime.of(19, 0), true, 1);
+        var week = LocalDate.of(2026, 12, 7);
+        assertThat(GrowthHubCoordinator.openReportSlot(ZonedDateTime.parse("2026-12-10T09:00:00+01:00"), schedule))
+                .contains(week);
+        assertThat(GrowthHubCoordinator.openReportSlot(ZonedDateTime.parse("2026-12-14T18:59:00+01:00"), schedule))
+                .contains(week);
+        assertThat(GrowthHubCoordinator.openReportSlot(ZonedDateTime.parse("2026-12-14T19:00:00+01:00"), schedule))
+                .isEmpty();
+    }
     @Test void summerScheduleUsesDaylightSaving() {
         var schedule = new Schedule(7, LocalTime.of(15,0), LocalTime.of(7,0), true,1);
         var key = GrowthHubCoordinator.weekKey(LocalDate.of(2027,7,4));

@@ -46,6 +46,14 @@ app:
     username: ${GROWTH_HUB_DB_USERNAME:}
     password: ${GROWTH_HUB_DB_PASSWORD:}
     dry-run: ${APP_GROWTH_HUB_DRY_RUN:true}
+    api-budget:
+      data-units: ${GROWTH_HUB_DATA_UNITS:4000}
+      data-reserve: ${GROWTH_HUB_DATA_RESERVE:1000}
+      analytics-requests: ${GROWTH_HUB_ANALYTICS_REQUESTS:450}
+      analytics-reserve: ${GROWTH_HUB_ANALYTICS_RESERVE:75}
+      reporting-requests: ${GROWTH_HUB_REPORTING_REQUESTS:160}
+      search-requests: ${GROWTH_HUB_SEARCH_REQUESTS:25}
+      upload-requests: ${GROWTH_HUB_UPLOAD_REQUESTS:25}
   community:
     enabled: ${APP_COMMUNITY_ENABLED:false}
     dry-run: ${APP_COMMUNITY_DRY_RUN:true}

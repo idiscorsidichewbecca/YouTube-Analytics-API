@@ -37,7 +37,8 @@ class InstagramReelScheduleTest {
     @BeforeEach
     void setUp() throws Exception {
         var source = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1", "sa", "");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V13__instagram_reels.sql")).execute(source);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V13__instagram_reels.sql"),
+                new ClassPathResource("db/migration/V14__instagram_reel_batch.sql")).execute(source);
         db = new JdbcTemplate(source);
         when(graph.account()).thenReturn("123");
         when(graph.requirePublishingConnection()).thenReturn(new InstagramGraphClient.Connection("123", "channel", true, true));
