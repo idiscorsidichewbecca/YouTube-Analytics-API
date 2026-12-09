@@ -324,8 +324,7 @@ function App(){
  if(!session||!data)return <main className="login-page"><LoginBrand/><section className="login-box"><h2>{legacy?'Configurazione iniziale':firstMode?'Crea la tua password':'Accedi'}</h2>{(legacy||firstMode)&&<p className="muted">{legacy?'Usa le credenziali dell’amministratore esistente di Chewbecca Studio per configurare gli accessi.':firstMode?'Usa il tuo invito personale e scegli la password.':''}</p>}<form onSubmit={login} style={{marginTop:20}}><label>Nome utente<input autoComplete="username" autoCapitalize="none" spellCheck={false} value={user} onChange={e=>setUser(e.target.value)} required/></label>{firstMode&&!legacy&&<label>Link o codice di invito<input placeholder="Incolla il tuo invito" autoComplete="off" autoCapitalize="none" spellCheck={false} value={inviteCode} onChange={e=>setInviteCode(e.target.value)} required/></label>}<label>{firstMode&&!legacy?'Scegli password':'Password'}<input type="password" autoComplete={firstMode&&!legacy?'new-password':'current-password'} value={password} onChange={e=>setPassword(e.target.value)} required minLength={firstMode&&!legacy?14:undefined}/></label>{firstMode&&!legacy&&<label>Conferma password<input type="password" autoComplete="new-password" value={passwordAgain} onChange={e=>setPasswordAgain(e.target.value)} required minLength={14}/></label>}{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy} aria-busy={busy}>{busy&&<span className="loading-spinner" aria-hidden="true"/>}{busy?'Accesso in corso…':legacy?'Configura gli accessi':firstMode?'Crea password ed entra':'Accedi'} <Icon name="arrow"/></button></form>{!legacy&&<button className="text-button" onClick={()=>{setFirstMode(!firstMode);setError('');setPassword('');setPasswordAgain('');setInviteCode('')}}>{firstMode?'Hai già una password? Accedi':'Primo accesso? Crea password'}</button>}<button className="text-button" onClick={()=>{setLegacy(!legacy);setFirstMode(false);setError('');setUser('');setPassword('');setInviteCode('')}}>{legacy?'Torna al login':'Configurazione iniziale amministratore'}</button></section></main>;
  const storyProfile=data.member.id==='pietro';
  const coverProfile=data.member.id==='filippo';
- const advisoryProfile=storyProfile||coverProfile;
- const tasks=data.tasks.filter(t=>t.kind!=='MANUAL'&&!advisoryProfile);
+ const tasks=data.tasks.filter(t=>!storyProfile&&t.kind!=='MANUAL'&&(!coverProfile||t.kind==='VIDEO_THUMBNAIL'));
  const pendingTasks=tasks.filter(pending),ongoingTasks=tasks.filter(ongoing),finished=tasks.filter(t=>!pending(t)&&!ongoing(t));
  const visible=filter==='pending'?pendingTasks:filter==='ongoing'?ongoingTasks:[...pendingTasks,...ongoingTasks];
  const latest=data.reports[0];
@@ -343,15 +342,15 @@ function App(){
    {tab==='suggestions'&&<YouTubeSuggestions data={data.socialDashboard} onBack={()=>setTab('channel')}/>}
    {storyProfile&&tab==='tasks'&&<StoryTiming report={latest}/>}
 
-   {!advisoryProfile&&tab==='tasks'&&<>
+   {!storyProfile&&!coverProfile&&tab==='tasks'&&<>
     <section className="hero-card inbox-summary"><div className="summary-title"><Icon name="clock" size={20}/><span>Da approvare</span></div><div className="hero-number"><strong>{pendingTasks.length}</strong><span>{pendingTasks.length===1?'modifica':'modifiche'}</span></div>{pendingTasks.length>0?<p className="summary-note">Le modifiche approvate vengono eseguite nel batch del lunedì.</p>:<p className="summary-note">Nessuna decisione in sospeso.</p>}</section>
     <div className="quick-stats"><button onClick={()=>setFilter('ongoing')}><Icon name="clock"/><strong>{ongoingTasks.length}</strong><span>In programma</span></button><button onClick={()=>setTab('results')}><Icon name="check"/><strong>{finished.filter(t=>['COMPLETED','SUCCEEDED'].includes(state(t))).length}</strong><span>Completate</span></button><button onClick={()=>setTab('results')}><Icon name="warning"/><strong>{attention}</strong><span>Da verificare</span></button></div>
     <div className="section-title"><h2>Proposte</h2><small>{visible.length}</small></div><div className="chips">{([{id:'all',label:'Tutte'},{id:'pending',label:'Da approvare'},{id:'ongoing',label:'In programma'}] as const).map(f=><button key={f.id} aria-pressed={filter===f.id} className={filter===f.id?'active':''} onClick={()=>setFilter(f.id)}>{f.label}</button>)}</div>
     {visible.length? <div className="task-grid">{visible.map(t=><TaskCard key={t.id} t={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessuna modifica da approvare" message={latest?'Non ci sono modifiche automatiche in questa sezione.':'Il primo report sarà disponibile dopo l’esecuzione settimanale.'}/>}
    </>}
-   {coverProfile&&tab==='tasks'&&<CoverAdvisor report={data.reports.find(r=>!!r.evidence?.thumbnailCandidates)||latest}/>}
-   {!advisoryProfile&&tab==='reports'&&<><div className="section-title"><h2>Responso delle modifiche</h2></div><p className="muted">Solo interventi realmente applicati. Primo confronto dopo 7 giorni di dati; aggiornamenti ogni due giorni.</p>{tasks.some(t=>t.status==='APPLIED')?<div className="outcome-list">{tasks.filter(t=>t.status==='APPLIED').sort((a,b)=>Date.parse(b.completedAt||'')-Date.parse(a.completedAt||'')).map(t=><OutcomeReport key={t.id} task={t} report={data.reports.find(r=>r.weekId===t.weekId)} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="chart" title="Nessun intervento da valutare" message="Il report nasce dopo l’applicazione effettiva di una modifica. Le proposte non approvate o ancora in programma non generano risultati."/>}</>}
-   {!advisoryProfile&&tab==='results'&&<><div className="section-title"><h2>Risultati</h2><small>{finished.length}</small></div><p className="muted">Esiti operativi del batch: qui trovi le modifiche applicate e quelle non riuscite. Per capire se hanno funzionato, apri Report.</p>{finished.length?<div className="task-grid">{finished.map(t=><ResultCard key={t.id} task={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessun esito ancora" message="Dopo l’esecuzione, vedrai qui ogni risultato con la relativa spiegazione."/>}</>}
+   {coverProfile&&tab==='tasks'&&<CoverStudio pendingTasks={pendingTasks} ongoingTasks={ongoingTasks} onOpen={task=>{setSelected(task);setConfirm(null)}}/>}
+   {!storyProfile&&tab==='reports'&&<><div className="section-title"><h2>Responso delle modifiche</h2></div><p className="muted">Solo interventi realmente applicati. Primo confronto dopo 7 giorni di dati; aggiornamenti ogni due giorni.</p>{tasks.some(t=>t.status==='APPLIED')?<div className="outcome-list">{tasks.filter(t=>t.status==='APPLIED').sort((a,b)=>Date.parse(b.completedAt||'')-Date.parse(a.completedAt||'')).map(t=><OutcomeReport key={t.id} task={t} report={data.reports.find(r=>r.weekId===t.weekId)} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="chart" title="Nessun intervento da valutare" message="Il report nasce dopo l’applicazione effettiva di una modifica. Le proposte non approvate o ancora in programma non generano risultati."/>}{coverProfile&&<CoverAdvisor report={data.reports.find(r=>!!r.evidence?.thumbnailCandidates)||latest}/>}</>}
+   {!storyProfile&&tab==='results'&&<><div className="section-title"><h2>{coverProfile?'Esiti delle copertine':'Risultati'}</h2><small>{finished.length}</small></div><p className="muted">Esiti operativi del batch: qui trovi le modifiche applicate e quelle non riuscite. Per capire se hanno funzionato, apri Report.</p>{finished.length?<div className="task-grid">{finished.map(t=><ResultCard key={t.id} task={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessun esito ancora" message="Dopo l’esecuzione, vedrai qui ogni risultato con la relativa spiegazione."/>}</>}
    {tab==='settings'&&isAdmin&&config&&<><div className="section-title"><h2>Amministrazione</h2></div><AutomationStatus status={config} busy={busy} onResume={resumeAutomation}/><section className="panel"><div className="panel-heading"><Icon name="settings"/><h3>Pianificazione</h3></div><p className="muted">Orari italiani. Il batch parte il lunedì successivo al report. Le approvazioni tardive passano al lunedì seguente.</p>{config.dryRun&&<div className="notice"><Icon name="warning" size={18}/> Modalità simulazione attiva: nessuna nuova modifica su YouTube.</div>}<form onSubmit={saveSchedule}><label>Giorno del report<select value={config.schedule.day} onChange={e=>setConfig({...config,schedule:{...config.schedule,day:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><div className="two"><label>Ora report<input type="time" required value={config.schedule.reportTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,reportTime:e.target.value}})}/></label><label>Lunedì · ora esecuzione<input type="time" required value={config.schedule.executionTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,executionTime:e.target.value}})}/></label></div><label className="toggle"><div><strong>Automazione settimanale</strong><span>{config.automationHealth.some(job=>job.blockedAt)?'Bloccata dopo errori':config.schedule.enabled?'Attiva':'In pausa'}</span></div><input type="checkbox" checked={config.schedule.enabled} onChange={e=>setConfig({...config,schedule:{...config.schedule,enabled:e.target.checked}})}/></label><button className="primary full" disabled={busy}>Salva impostazioni</button></form></section><section className="panel"><div className="panel-heading"><Icon name="users"/><h3>Accessi del team</h3></div><p className="muted">Genera un invito personale per ogni account non configurato. La persona sceglierà la propria password al primo accesso.</p>{accounts.filter(a=>a.username!=='admin'||session.legacy).map(a=><div key={a.username} className="member-row"><div className="small-avatar">{nameInitials(members.find(m=>m.id===a.memberId)?.name||'Admin')}</div><div className="member-info"><strong>{members.find(m=>m.id===a.memberId)?.name||'Amministratore'}</strong><small>{a.username} · {a.configured?(a.mustChangePassword?'Primo accesso da completare':'Accesso configurato'):'Da configurare'}</small><div className="member-actions">{!a.configured?<button disabled={busy} onClick={()=>void createInvite(a)}>Genera invito</button>:<button disabled={busy} onClick={()=>{setResetting(a);setResetValue('')}}>Reimposta password</button>}{a.configured&&a.username!=='admin'&&<button disabled={busy} onClick={()=>void revoke(a)}>Disattiva</button>}</div></div></div>)}{issuedInvite&&<div className="code-box"><strong>Invito per {issuedInvite.username}</strong><p className="muted">Valido fino al {formatDate(issuedInvite.expiresAt)}. Invia il link privatamente.</p><button className="primary full" onClick={()=>{const url=location.origin+'/hub/index.html#'+new URLSearchParams({user:issuedInvite.username,invite:issuedInvite.code}).toString();void navigator.clipboard.writeText(url).then(()=>notify('Link copiato.')).catch(()=>notify('Copia il codice manualmente.'))}}> <Icon name="copy"/> Copia link di invito</button><code>{issuedInvite.code}</code><button className="text-button" onClick={()=>setIssuedInvite(null)}>Chiudi invito</button></div>}{resetting&&<form className="code-box" onSubmit={provision}><strong>Password per {resetting.username}</strong><label>Password temporanea<input type="password" autoComplete="new-password" minLength={12} value={resetValue} onChange={e=>setResetValue(e.target.value)} required/></label><button className="primary full" disabled={busy}>Salva password</button><button className="text-button" type="button" onClick={()=>{setResetting(null);setResetValue('')}}>Annulla</button></form>}</section></>}
    </div>
    
@@ -362,7 +361,7 @@ function App(){
    onChange={next=>{setTab(next);window.scrollTo({top:0,behavior:'auto'});setSelected(null);setConfirm(null);setError('')}}/>
   {selected&&<div className="overlay" onClick={()=>{if(!busy){setSelected(null);setConfirm(null)}}}>
    <section role="dialog" aria-modal="true" aria-labelledby="task-dialog-title" tabIndex={-1}
-    className="sheet task-sheet" onClick={e=>e.stopPropagation()}>
+    className={'sheet task-sheet'+(selected.kind==='VIDEO_THUMBNAIL'?' cover-sheet':'')} onClick={e=>e.stopPropagation()}>
     <div className="sheet-body">
      <header className="sheet-top"><span className="eyebrow">{kindLabel(selected)}</span>
       <button aria-label="Chiudi dettaglio" className="icon-btn" disabled={busy}
@@ -401,7 +400,7 @@ function App(){
      {isAdmin?<div className="notice">Solo il responsabile può approvare o scartare.</div>:confirm?
       <div className="confirmation">
        <strong>{confirm==='REJECTED'?'Scartare questa proposta?':confirm==='DONE'?'Confermi il completamento?':selected.kind==='VIDEO_THUMBNAIL'?'Approvi la copertina '+coverChoice+'?':'Approvi questa modifica?'}</strong>
-       <p>{confirm==='REJECTED'?'La proposta verrà rimossa dalla coda.':selected.kind==='MANUAL'?'L’attività rimane manuale.':selected.kind==='VIDEO_THUMBNAIL'?'La copertina verrà inviata nel prossimo batch attivo.':'La modifica approvata verrà inviata nel prossimo batch attivo.'}</p>
+       <p>{confirm==='REJECTED'?'La proposta verrà rimossa dalla coda.':selected.kind==='MANUAL'?'L’attività rimane manuale.':selected.kind==='VIDEO_THUMBNAIL'?'Conserveremo la variante scelta fino al caricamento su YouTube. Le altre verranno rimosse alla conferma.':'La modifica approvata verrà inviata nel prossimo batch attivo.'}</p>
        <div className="two"><button className="secondary" disabled={busy} onClick={()=>setConfirm(null)}>Annulla</button>
         <button className={confirm==='REJECTED'?'danger':'primary'} disabled={busy} onClick={()=>void decide()}>{busy?'Attendi…':'Conferma'}</button></div>
       </div>:pending(selected)?<div className="two">
@@ -435,7 +434,7 @@ function HubNavigation({tab,pendingCount,attention,story,cover,publications,admi
  },[expanded]);
  const tabs:{id:Tab;icon:string;label:string;primary?:boolean}[]=[
   {id:'tasks',icon:story?'clock':cover?'film':'home',label:story?'Storie':cover?'Copertine':'Proposte',primary:true},
-  ...(!story&&!cover?[{id:'results' as const,icon:'check',label:'Esiti',primary:true},{id:'reports' as const,icon:'chart',label:'Report'}]:[]),
+  ...(!story?[{id:'results' as const,icon:'check',label:'Esiti',primary:true},{id:'reports' as const,icon:'chart',label:'Report'}]:[]),
   ...(publications?[{id:'publications' as const,icon:'film',label:'Nuove uscite'}]:[]),
   {id:'channel',icon:'channel',label:'Canale',primary:true},
   ...(admin?[{id:'settings' as const,icon:'settings',label:'Admin'}]:[])
@@ -474,6 +473,28 @@ type StoryDay={date:string;weekday:string;slots:StorySlot[];note:string};
 type Timing={status?:string;sampleCount?:number;days?:StoryDay[];note?:string;explorationHours?:string[]};
 type CoverRow={videoId?:string;title?:string;video?:{videoId?:string;title?:string};firstWeekImpressions?:number|null;firstWeekCtr?:number|null;benchmarkCtrMedian?:number|null;peerCount?:number;recommendation?:string;reason?:string;recommendationType?:string;recentViews?:number|null;previousViews?:number|null;impressions?:number|null;ctr?:number|null;ctrAvailability?:string;from?:string;to?:string;previousFrom?:string;previousTo?:string;avgViewPercentage?:number|null;watchMinutes?:number|null;visualStatus?:string;confidence?:string;visualAnalysis?:string;issues?:{aspect:string;observation:string;impact:string}[];brief?:{headlineWhite?:string;headlineGold?:string;subject?:string;composition?:string;background?:string;remove?:string;preserve?:string};testPlan?:string;blockingReason?:string};
 type CoverEvidence={status?:string;candidates?:CoverRow[];observations?:CoverRow[];groups?:{cohort:string;items:CoverRow[]}[];auditCoverage?:number;shortlisted?:number;note?:string;from?:string;to?:string;updatedAt?:string};
+function CoverStudio({pendingTasks,ongoingTasks,onOpen}:{pendingTasks:Task[];ongoingTasks:Task[];onOpen:(task:Task)=>void}){
+ function CoverQueue({title,tasks}:{title:string;tasks:Task[]}){
+  if(!tasks.length)return null;
+  return <section><div className="section-title"><h2>{title}</h2><small>{tasks.length}</small></div>
+   <div className="cover-queue">{tasks.map(task=><button type="button" className="cover-queue-card" key={task.id} onClick={()=>onOpen(task)}>
+    <img src={'https://i.ytimg.com/vi/'+encodeURIComponent(task.targetId)+'/hqdefault.jpg'} alt="" loading="lazy"/>
+    <div><h3>{task.title.replace(/^Copertina:\s*/,'')}</h3>
+     <p>{pending(task)?pendingThumbnailLetters(task.afterText).length+' '+(pendingThumbnailLetters(task.afterText).length===1?'variante':'varianti')+' da confrontare':task.feedback.label}</p>
+    </div><Icon name="arrow" size={18}/>
+   </button>)}</div>
+  </section>;
+ }
+ return <section className="cover-studio">
+  <div className="cover-studio-header">
+   <div><Icon name="film" size={23}/><h2>Studio copertine</h2><p>Confronta le varianti e scegli quella da caricare nel prossimo batch.</p></div>
+   <div className="cover-studio-count"><strong>{pendingTasks.length}</strong><span>Da approvare</span></div>
+  </div>
+  <CoverQueue title="Da approvare" tasks={pendingTasks}/>
+  <CoverQueue title="In programma" tasks={ongoingTasks}/>
+  {!pendingTasks.length&&!ongoingTasks.length&&<Empty icon="film" title="Nessuna copertina in coda" message="Le proposte con le immagini compariranno qui dopo la prossima raccolta."/>}
+ </section>;
+}
 function pendingThumbnailLetters(afterText:string|null):string[]{
  try{
   const hashes=JSON.parse(afterText??'null');
@@ -486,6 +507,7 @@ function ThumbnailChoices({task,session,choice,onChoice,disabled}:{task:Task;ses
  const letters=task.status==='PENDING'?pendingThumbnailLetters(task.afterText):task.sourceChoice&&['APPROVED','EXECUTING','UNKNOWN','FAILED','DRY_RUN','STALE'].includes(task.status)?[task.sourceChoice]:[];
  const letterKey=letters.join('');
  const ready=!!letters.length&&letters.every(letter=>!!images[letter]);
+ const featured=task.sourceChoice||choice||letters[0];
  useEffect(()=>{
   let active=true;const urls:string[]=[];const abort=new AbortController();
   setImages({});setError(false);setLoading(!!letterKey);
@@ -504,13 +526,17 @@ function ThumbnailChoices({task,session,choice,onChoice,disabled}:{task:Task;ses
   void load();return()=>{active=false;abort.abort();urls.forEach(URL.revokeObjectURL)};
  },[task.id,task.revision,session.header,letterKey]);
  return <div className="thumbnail-choice">
-  <h3>{task.status==='APPLIED'?'Copertina pubblicata':'Copertina attualmente su YouTube'}</h3>
-  <img className="cover-preview" src={'https://i.ytimg.com/vi/'+encodeURIComponent(task.targetId)+'/hqdefault.jpg'} alt="Miniatura attuale" loading="lazy"/>
+  <div className="cover-compare">
+   <figure><figcaption>{task.status==='APPLIED'?'Copertina pubblicata':'Attuale su YouTube'}</figcaption>
+    <img className="cover-preview" src={'https://i.ytimg.com/vi/'+encodeURIComponent(task.targetId)+'/hqdefault.jpg'} alt="Miniatura attuale" loading="lazy"/></figure>
+   {featured&&images[featured]&&<figure className="cover-featured"><figcaption>Alternativa {featured}</figcaption>
+    <img className="cover-preview" src={images[featured]} alt={'Anteprima grande dell’alternativa '+featured}/></figure>}
+  </div>
   {task.status==='APPLIED'?<p>Alternativa {task.sourceChoice} pubblicata. Le immagini temporanee sono state eliminate.</p>:null}
   {loading?<p role="status" className="muted">Caricamento delle alternative…</p>:error?<p className="error">Non è stato possibile caricare le immagini. Riapri il dettaglio.</p>:null}
   {task.status==='PENDING'&&ready?<h3>{letters.length===1?'Copertina proposta':'Scegli un’alternativa'}</h3>:null}
-  <div className="thumbnail-options">{letters.map(letter=>images[letter]&&<button key={letter} type="button" className={'thumbnail-option '+((task.sourceChoice||choice)===letter?'chosen':'')} aria-pressed={(task.sourceChoice||choice)===letter} disabled={disabled||task.status!=='PENDING'||!ready} onClick={()=>onChoice(letter)}>
-   <img src={images[letter]} alt={'Alternativa '+letter}/><span>Alternativa {letter}{(task.sourceChoice||choice)===letter?' · Selezionata':''}</span></button>)}</div>
+  {task.status==='PENDING'&&<div className="thumbnail-options" role="group" aria-label="Alternative di copertina">{letters.map(letter=>images[letter]&&<button key={letter} type="button" className={'thumbnail-option '+(choice===letter?'chosen':'')} aria-pressed={choice===letter} disabled={disabled||!ready} onClick={()=>onChoice(letter)}>
+   <img src={images[letter]} alt=""/><span>Alternativa {letter}{choice===letter&&<Icon name="check" size={14}/>}</span></button>)}</div>}
  </div>
 }
 function CoverAdvisor({report}:{report?:Report}){
@@ -546,7 +572,7 @@ function CoverAdvisor({report}:{report?:Report}){
   {r.testPlan&&<section className="cover-block"><h4>Come verificare il miglioramento</h4><p>{r.testPlan}</p></section>}
   {valid&&<a className="cover-video-link" href={'https://www.youtube.com/watch?v='+id} target="_blank" rel="noopener noreferrer">Apri il video <Icon name="arrow" size={18}/></a>}</article>
  }
- return <section className="cover-advisor"><div className="hero-card"><h2>Analisi copertine</h2><p className="muted">Consigli grafici basati su metriche e osservazioni, per la realizzazione manuale.</p><div className="hero-caption"><span>{count} consigli</span><span>{typeof evidence?.auditCoverage==='number'?evidence.auditCoverage+' video esaminati':'Dati parziali'}</span><span>{observed} miniature osservate</span></div>{evidence?.updatedAt&&<small>Ultima analisi: {formatDate(evidence.updatedAt)}</small>}</div>
+ return <section className="cover-advisor"><div className="hero-card"><h2>Analisi copertine</h2><p className="muted">Metriche e osservazioni sulle miniature del catalogo.</p><div className="hero-caption"><span>{count} consigli</span><span>{typeof evidence?.auditCoverage==='number'?evidence.auditCoverage+' video esaminati':'Dati parziali'}</span><span>{observed} miniature osservate</span></div>{evidence?.updatedAt&&<small>Ultima analisi: {formatDate(evidence.updatedAt)}</small>}</div>
  {evidence?.note&&<div className="notice"><Icon name="chart" size={18}/><span>{evidence.note}</span></div>}
  <div className="chips cover-filters" aria-label="Filtra consigli">{[['ALL','Tutti'],['ACTION','Da valutare'],['WAIT','Mantieni / attendi'],['OBSERVED','Viste']].map(([value,label])=><button key={value} aria-pressed={filter===value} className={filter===value?'active':''} onClick={()=>setFilter(value)}>{label}</button>)}</div>
  {filtered.filter(g=>g.items.length>0).map(g=><section key={g.cohort}><div className="section-title"><h2>{titles[g.cohort]||'Video'}</h2><small>{g.items.length}</small></div><div className="cover-list">{g.items.map((r,i)=><Cover key={r.video?.videoId||r.videoId||i} item={r}/>)}</div></section>)}
