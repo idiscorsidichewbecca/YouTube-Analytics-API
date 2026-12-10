@@ -2,6 +2,12 @@
 
 The previous public PKCE client cannot obtain refresh tokens in Spring Authorization Server 1.5.8. The access token expires after 30 minutes. This patch adds a confidential client mode using standard Spring Authorization Server support and JDBC persistence.
 
+## Isolated automation pilot
+
+Use the separate client ID `chewbecca-chatgpt-automation` for the first scheduled read-only check. Its registration is enabled when Render has `MCP_AUTOMATION_CLIENT_SECRET_HASH`. Store the bcrypt hash on Render and enter the matching client secret in ChatGPT's secure MCP configuration. Select `client_secret_basic` for the OAuth token endpoint. Copy the exact callback shown for that connection into `MCP_AUTOMATION_REDIRECT_URI` when it differs from `MCP_REDIRECT_URI`.
+
+The pilot and the existing `chewbecca-chatgpt` client have independent registration IDs and consents. Leave the existing client credentials and automations in place while authorizing the pilot. Verify a planned read-only `chewbecca_hub_status` call after the first access token expires, then verify renewal again before moving scheduled tasks to the new connection. Removing the pilot hash disables its registration.
+
 ## Rollout
 - Review and run the complete Maven test suite, including a real PostgreSQL integration test of migration V19 and the authorization-code/refresh exchange. Do not deploy merely on the H2 unit test.
 - Verify that ChatGPT's active Chewbecca Studio connection uses the Render MCP endpoint and supports a confidential OAuth client with PKCE and refresh. Do not change unrelated Google or Meta credentials.
