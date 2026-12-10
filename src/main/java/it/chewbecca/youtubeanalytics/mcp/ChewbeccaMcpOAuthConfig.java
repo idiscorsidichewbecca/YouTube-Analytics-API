@@ -114,10 +114,22 @@ public class ChewbeccaMcpOAuthConfig {
     @Bean
     RegisteredClientRepository registeredClientRepository(
             @Value("${app.mcp.redirect-uri}") String redirect,
-            @Value("${MCP_CLIENT_SECRET_HASH:}") String secretHash) {
+            @Value("${MCP_CLIENT_SECRET_HASH:}") String secretHash,
+            @Value("${MCP_AUTOMATION_REDIRECT_URI:${app.mcp.redirect-uri}}") String automationRedirect,
+            @Value("${MCP_AUTOMATION_CLIENT_SECRET_HASH:}") String automationSecretHash) {
+        var existing = chatGptClient("chewbecca-chatgpt", redirect, secretHash, "MCP_CLIENT_SECRET_HASH");
+        if (automationSecretHash == null || automationSecretHash.isBlank()) {
+            return new InMemoryRegisteredClientRepository(existing);
+        }
+        var automation = chatGptClient("chewbecca-chatgpt-automation", automationRedirect,
+                automationSecretHash, "MCP_AUTOMATION_CLIENT_SECRET_HASH");
+        return new InMemoryRegisteredClientRepository(existing, automation);
+    }
+
+    private static RegisteredClient chatGptClient(String clientId, String redirect, String secretHash, String secretProperty) {
         RegisteredClient.Builder client = RegisteredClient.withId(
-                UUID.nameUUIDFromBytes("chewbecca-chatgpt".getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString())
-            .clientId("chewbecca-chatgpt")
+                UUID.nameUUIDFromBytes(clientId.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString())
+            .clientId(clientId)
             .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
             .redirectUri(redirect)
             .scope("shorts:read")
@@ -128,20 +140,19 @@ public class ChewbeccaMcpOAuthConfig {
                 .refreshTokenTimeToLive(Duration.ofDays(30))
                 .reuseRefreshTokens(false)
                 .build());
-        // SAS does not issue refresh tokens to public clients. Keep the legacy
-        // public mode only until ChatGPT is configured as a confidential client.
+        // Spring issues refresh tokens only for the confidential clients in this setup.
         if (secretHash == null || secretHash.isBlank()) {
             client.clientAuthenticationMethod(ClientAuthenticationMethod.NONE);
         } else {
             if (!secretHash.matches("\\{bcrypt\\}\\$2[aby]\\$\\d{2}\\$[./A-Za-z0-9]{53}")) {
-                throw new IllegalStateException("MCP_CLIENT_SECRET_HASH must be a {bcrypt} encoded secret");
+                throw new IllegalStateException(secretProperty + " must be a {bcrypt} encoded secret");
             }
             client.clientSecret(secretHash)
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
                 .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN);
         }
-        return new InMemoryRegisteredClientRepository(client.build());
+        return client.build();
     }
 
     @Bean
