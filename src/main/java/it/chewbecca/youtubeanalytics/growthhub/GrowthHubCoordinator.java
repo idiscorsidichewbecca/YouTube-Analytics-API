@@ -130,13 +130,8 @@ public class GrowthHubCoordinator {
     private void advanceTest() {
         for(int i=1;i<testSteps.size();i++) {
             if(!"QUEUED".equals(testSteps.get(i).state()))continue;
-            // Editorial scans run serially to avoid competing for the same candidates.
-            // Covers and results do not depend on a successful editorial scan.
-            var job=testSteps.get(i).job();
-            if(Set.of("MID","HISTORICAL").contains(job)&&testSteps.subList(1,i).stream()
-                    .anyMatch(s->Set.of("FAILED","BLOCKED","EXPIRED").contains(s.state())&&Set.of("RECENT","MID").contains(s.job()))) {
-                setTestStep(i,"BLOCKED","Analisi editoriale precedente non completata");continue;
-            }
+            // The scans use disjoint time bands; serialize access without treating a
+            // failed independent scan as a failed prerequisite of the next one.
             setTestStep(i,"WAITING_RUNNER","In attesa del runner ChatGPT connesso");return;
         }
     }
