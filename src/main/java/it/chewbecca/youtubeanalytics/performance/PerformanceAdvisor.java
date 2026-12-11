@@ -225,15 +225,31 @@ public class PerformanceAdvisor {
         var recent=analytics.advisorViewTotals(ids,start,end);
         var previous=analytics.advisorViewTotals(ids,priorStart,priorEnd);
         var chosen=new ArrayList<VideoMetadata>();
-        // Fixed per-group budget keeps the job lightweight even for a large catalog.
-        for(int group=0;group<3;group++){
+        // A separate rotating selection gives dormant videos a place even with zero recent traffic.
+        for(int group=0;group<4;group++){
             final int cohort=group;
-            var pool=inventory.stream().filter(v->cohort(v,end)==cohort&&!cooling.contains(v.videoId()))
-                    .filter(v->cohort==0||recent.getOrDefault(v.videoId(),0L)>0||previous.getOrDefault(v.videoId(),0L)>0)
+            var pool=inventory.stream().filter(v->cohort(v,end)==cohort&&!cooling.contains(v.videoId())).toList();
+            int rankedLimit=cohort<2?8:4;
+            chosen.addAll(pool.stream()
                     .sorted(Comparator.comparingDouble((VideoMetadata v)->editorialPriority(v,end,recent,previous)).reversed()
                             .thenComparing(VideoMetadata::publishedAt,Comparator.reverseOrder()))
-                    .limit(12).toList();
-            chosen.addAll(pool);
+                    .limit(rankedLimit).toList());
+        }
+        var historic = inventory.stream().filter(v->cohort(v,end)==3)
+                .sorted(Comparator.comparing(VideoMetadata::publishedAt).thenComparing(VideoMetadata::videoId)).toList();
+        var historicalRotation = new ArrayList<Map<String,Object>>();
+        if (!historic.isEmpty()) {
+            int offset=Math.floorMod(Math.floorDiv(end.toEpochDay(),7)*12,historic.size());
+            for(int i=0;i<Math.min(12,historic.size());i++) {
+                var video=historic.get((offset+i)%historic.size());
+                if(!cooling.contains(video.videoId())) {
+                    var item=new LinkedHashMap<String,Object>();
+                    item.put("video",view(video));
+                    item.put("recentViews",recent.get(video.videoId()));
+                    item.put("previousViews",previous.get(video.videoId()));
+                    historicalRotation.add(item);
+                }
+            }
         }
         var reachData=new HashMap<String,ReachRepository.Reach>();
         for(var v:chosen) {
@@ -241,7 +257,7 @@ public class PerformanceAdvisor {
             reachData.put(v.videoId(),reach.reach(owner,v.videoId(),from,end));
         }
         var groups=new ArrayList<Map<String,Object>>();
-        for(int group=0;group<3;group++){
+        for(int group=0;group<4;group++){
             final int cohort=group;
             var candidates=new ArrayList<Map<String,Object>>();
             for(var v:chosen) {
@@ -261,7 +277,7 @@ public class PerformanceAdvisor {
                 var row=new LinkedHashMap<String,Object>();
                 row.put("video",view(v));row.put("videoId",id);row.put("title",v.title());
                 row.put("publishedAt",v.publishedAt().toString());
-                row.put("cohort",cohort==0?"NEW":cohort==1?"RECENT":"EVERGREEN");
+                row.put("cohort",cohort==0?"NEW":cohort==1?"RECENT":cohort==2?"MATURING":"EVERGREEN");
                 row.put("recentViews",views);row.put("previousViews",comparable?prior:null);
                 row.put("impressions",actual.impressions());row.put("ctr",actual.ctr());
                 row.put("ctrAvailability",actual.ctrAvailability());row.put("benchmarkCtrMedian",median);row.put("peerCount",peers.size());
@@ -270,21 +286,22 @@ public class PerformanceAdvisor {
                 row.put("reason",measured?"CTR recente inferiore di almeno il 20% rispetto al campione comparabile.":cohort==0
                         ?"Video appena pubblicato: controlla leggibilità e coerenza, senza modifiche premature."
                         :decline?"Calo di visualizzazioni nelle due settimane complete. Il CTR può essere assente: non dimostra un problema di copertina."
-                        :"Video con traffico osservato: valuta un rilancio editoriale se l'argomento torna rilevante.");
+                        :"Valuta contenuto, storico e domanda attuale prima di proporre il rilancio.");
                 
                 candidates.add(row);
             }
             candidates.sort(Comparator.comparingInt((Map<String,Object> r)->"CTR_OPPORTUNITY".equals(r.get("evidenceType"))?0:"VIEWS_DECLINE".equals(r.get("evidenceType"))?1:2));
-            groups.add(Map.of("cohort",cohort==0?"NEW":cohort==1?"RECENT":"EVERGREEN",
+            groups.add(Map.of("cohort",cohort==0?"NEW":cohort==1?"RECENT":cohort==2?"MATURING":"EVERGREEN",
                     "items",candidates.stream().limit(5).toList()));
         }
         return Map.of("groups",groups,"auditCoverage",inventory.size(),"shortlisted",chosen.size(),
-                "from",start,"to",end,"note","Catalogo deduplicato; fino a 12 candidati per fascia di età, massimo 5 candidati per fascia. Dati mancanti non sono zero; cali di visualizzazioni non dimostrano causalità.");
+                "historicalRotation",historicalRotation,"historicalInventory",historic.size(),
+                "from",start,"to",end,"note","Il catalogo storico parte da un anno e include i video senza traffico. I dati mancanti non sono zero.");
     }
 
     private int cohort(VideoMetadata video,LocalDate day){
         long age=ChronoUnit.DAYS.between(published(video),day);
-        return age<14?0:age<90?1:2;
+        return age<14?0:age<90?1:published(video).isAfter(day.minusYears(1))?2:3;
     }
     private double editorialPriority(VideoMetadata v,LocalDate end,Map<String,Long> recent,Map<String,Long> previous){
         long views=recent.getOrDefault(v.videoId(),0L),before=previous.getOrDefault(v.videoId(),0L);
@@ -460,6 +477,8 @@ public class PerformanceAdvisor {
 
     /** Read the title only after validating channel ownership. */
     public String ownedTitle(String id) { return owned(id).title(); }
+
+    public Instant ownedScheduledPublication(String id) { return owned(id).scheduledPublishAt(); }
 
     VideoMetadata owned(String id) {
         if (id == null || !id.matches("[A-Za-z0-9_-]{11}")) throw new IllegalArgumentException("ID video non valido");

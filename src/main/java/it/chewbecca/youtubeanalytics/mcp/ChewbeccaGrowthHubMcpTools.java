@@ -13,7 +13,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.util.List;
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import it.chewbecca.youtubeanalytics.chatgpt.OpenAiFileDownloadService;
 import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailImages;
 import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailService;
@@ -128,17 +128,18 @@ public class ChewbeccaGrowthHubMcpTools {
             tool.tool("chewbecca_hub_stage_thumbnail",DATA+"""
                 Registra immagini reali per Filippo, video lungo pubblico, nessuna pubblicazione.
                 Prima verifica metriche, stile ufficiale, miniatura corrente, storico e assenza di proposte concorrenti.
-                Allega tre JPEG distinti A/B/C oppure soltanto C quando è richiesta una sola alternativa.
+                Allega da uno a tre JPEG distinti nelle rispettive lettere A/B/C. Ometti le varianti mancanti.
                 Le immagini sono normalizzate a 1280x720 e compresse entro 400 KB. Massimo 30 immagini attive.
                 La scelta appartiene esclusivamente a Filippo autenticato. Non inventare file o conferme.
                 """,Map.of("week_id",text(),"video_id",text(),"reason",text(),"option_a",FILE_REF,"option_b",FILE_REF,"option_c",FILE_REF),
-                List.of("week_id","video_id","reason","option_c"),APPROVAL,true,args->{
-                    boolean hasA=args.get("option_a")!=null, hasB=args.get("option_b")!=null;
-                    if(hasA!=hasB)throw new IllegalArgumentException("Allega A e B insieme, oppure soltanto C");
-                    var images=new ArrayList<byte[]>();
-                    for(String key:hasA?FILE_KEYS:List.of("option_c")) {
-                        images.add(ThumbnailImages.boundedJpeg(download(files,args,key)));
+                List.of("week_id","video_id","reason"),APPROVAL,true,args->{
+                    var images=new LinkedHashMap<String,byte[]>();
+                    for(int i=0;i<FILE_KEYS.size();i++) {
+                        String key=FILE_KEYS.get(i);
+                        if(args.get(key)!=null) images.put(String.valueOf((char)('A'+i)),
+                                ThumbnailImages.boundedJpeg(download(files,args,key)));
                     }
+                    if(images.isEmpty())throw new IllegalArgumentException("Allega almeno una copertina");
                     return out(hub.stageThumbnail(required(args,"week_id"),required(args,"video_id"),required(args,"reason"),images));
                 }),
             tool.tool("chewbecca_hub_stage_comment_action",DATA+"""
