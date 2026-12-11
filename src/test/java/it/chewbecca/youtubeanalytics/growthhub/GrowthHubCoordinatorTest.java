@@ -105,4 +105,26 @@ class GrowthHubCoordinatorTest {
         assertThat(execution).isEqualTo(OffsetDateTime.parse("2027-03-28T19:00:00+02:00"));
         assertThat(GrowthHubCoordinator.approvalExpiry(execution)).isEqualTo(OffsetDateTime.parse("2027-03-29T09:00:00+02:00"));
     }
+    @Test void thumbnailAndEditorialHaveSeparateExecutionWindows() {
+        var schedule=new Schedule(1, LocalTime.of(9,10), LocalTime.of(19,0),true,1);
+        var key=LocalDate.of(2026,12,14);
+        var week=new GrowthHubStore.Week("week",key,GrowthHubCoordinator.scheduledAt(key,schedule),
+                GrowthHubCoordinator.executionAt(key,schedule),"READY","channel",
+                OffsetDateTime.parse("2027-01-14T09:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_TITLE")).isEqualTo(OffsetDateTime.parse("2026-12-20T19:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.taskApprovalExpiry(week,"VIDEO_TITLE")).isEqualTo(OffsetDateTime.parse("2026-12-21T09:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_THUMBNAIL")).isEqualTo(OffsetDateTime.parse("2026-12-21T12:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.taskApprovalExpiry(week,"VIDEO_THUMBNAIL")).isEqualTo(OffsetDateTime.parse("2026-12-22T09:00:00+01:00"));
+        assertThat(GrowthHubStore.proposalLimit("filippo")).isEqualTo(5);
+        for(String member:java.util.List.of("simone","nicola","matteo-galli","matteo-segalla"))
+            assertThat(GrowthHubStore.proposalLimit(member)).isEqualTo(15);
+    }
+    @Test void quotaRetryDoesNotCrossEditorialAndThumbnailDays() {
+        var editorial=OffsetDateTime.parse("2026-12-20T19:00:00+01:00");
+        var thumbnail=OffsetDateTime.parse("2026-12-21T12:00:00+01:00");
+        assertThat(GrowthHubCoordinator.nextLaneRetry(editorial,OffsetDateTime.parse("2026-12-21T09:00:00+01:00"),"VIDEO_TITLE"))
+                .isEqualTo(OffsetDateTime.parse("2026-12-27T19:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.nextLaneRetry(thumbnail,OffsetDateTime.parse("2026-12-22T09:00:00+01:00"),"VIDEO_THUMBNAIL"))
+                .isEqualTo(OffsetDateTime.parse("2026-12-28T12:00:00+01:00"));
+    }
 }
