@@ -69,8 +69,28 @@ public class GrowthHubStore {
     private static String uuid() { return UUID.randomUUID().toString(); }
 
     public record Member(String id,String name,String responsibility,boolean active) {}
-    public record Schedule(int day,LocalTime reportTime,LocalTime executionTime,boolean enabled,int revision) {}
-    public record Week(String id,LocalDate weekStart,OffsetDateTime scheduledAt,OffsetDateTime executeAt,String status,String channelId,OffsetDateTime expiresAt) {}
+    public record Schedule(int day,LocalTime reportTime,LocalTime executionTime,boolean enabled,int revision,
+                           Integer executionDay,Integer editorialExpiryDay,LocalTime editorialExpiryTime,
+                           Integer thumbnailDay,LocalTime thumbnailTime,Integer thumbnailExpiryDay,LocalTime thumbnailExpiryTime) {
+        public Schedule(int day,LocalTime reportTime,LocalTime executionTime,boolean enabled,int revision) {
+            this(day,reportTime,executionTime,enabled,revision,7,1,LocalTime.of(9,0),1,LocalTime.NOON,2,LocalTime.of(9,0));
+        }
+        public Schedule {
+            if(executionDay==null)executionDay=7;
+            if(editorialExpiryDay==null)editorialExpiryDay=1;
+            if(editorialExpiryTime==null)editorialExpiryTime=LocalTime.of(9,0);
+            if(thumbnailDay==null)thumbnailDay=1;
+            if(thumbnailTime==null)thumbnailTime=LocalTime.NOON;
+            if(thumbnailExpiryDay==null)thumbnailExpiryDay=2;
+            if(thumbnailExpiryTime==null)thumbnailExpiryTime=LocalTime.of(9,0);
+        }
+    }
+    public record Week(String id,LocalDate weekStart,OffsetDateTime scheduledAt,OffsetDateTime executeAt,String status,String channelId,OffsetDateTime expiresAt,
+                       OffsetDateTime editorialExpiryAt,OffsetDateTime thumbnailExecuteAt,OffsetDateTime thumbnailExpiryAt) {
+        public Week(String id,LocalDate weekStart,OffsetDateTime scheduledAt,OffsetDateTime executeAt,String status,String channelId,OffsetDateTime expiresAt) {
+            this(id,weekStart,scheduledAt,executeAt,status,channelId,expiresAt,null,null,null);
+        }
+    }
     public record Report(String id,String weekId,String memberId,String status,String title,String summary,JsonNode evidence) {}
     public record Task(String id,String weekId,String memberId,String kind,String targetId,String title,String reason,
                        String beforeText,String afterText,String sourceId,Integer sourceRevision,String sourceChoice,
@@ -94,7 +114,8 @@ public class GrowthHubStore {
     private static Week week(java.sql.ResultSet r,int i) throws java.sql.SQLException {
         return new Week(r.getString("id"),r.getObject("week_start",LocalDate.class),
                 r.getObject("scheduled_at",OffsetDateTime.class),r.getObject("execute_at",OffsetDateTime.class),
-                r.getString("status"),r.getString("channel_id"),r.getObject("expires_at",OffsetDateTime.class));
+                r.getString("status"),r.getString("channel_id"),r.getObject("expires_at",OffsetDateTime.class),
+                r.getObject("editorial_expiry_at",OffsetDateTime.class),r.getObject("thumbnail_execute_at",OffsetDateTime.class),r.getObject("thumbnail_expiry_at",OffsetDateTime.class));
     }
     private static Task task(java.sql.ResultSet r,int i) throws java.sql.SQLException {
         return new Task(r.getString("id"),r.getString("week_id"),r.getString("member_id"),r.getString("kind"),
@@ -305,14 +326,18 @@ public class GrowthHubStore {
     public Schedule schedule() {
         return one(db.query("select * from gh_schedule where id=1",(r,i)->new Schedule(r.getInt("report_day"),
                 r.getObject("report_time",LocalTime.class),r.getObject("execution_time",LocalTime.class),
-                r.getBoolean("enabled"),r.getInt("revision"))),"Configurazione assente");
+                r.getBoolean("enabled"),r.getInt("revision"),r.getInt("execution_day"),r.getInt("editorial_expiry_day"),
+                r.getObject("editorial_expiry_time",LocalTime.class),r.getInt("thumbnail_day"),r.getObject("thumbnail_time",LocalTime.class),
+                r.getInt("thumbnail_expiry_day"),r.getObject("thumbnail_expiry_time",LocalTime.class))),"Configurazione assente");
     }
     public Schedule updateSchedule(Schedule s) {
         if(s.day()<1||s.day()>7||s.reportTime()==null||s.executionTime()==null
                 ||s.reportTime().getSecond()!=0||s.reportTime().getNano()!=0||s.executionTime().getSecond()!=0||s.executionTime().getNano()!=0)
             throw new ResponseStatusException(BAD_REQUEST,"Giorno ISO 1–7 e orari HH:mm");
-        if(db.update("update gh_schedule set report_day=?,report_time=?,execution_time=?,enabled=?,revision=revision+1,updated_at=? where id=1 and revision=?",
-                s.day(),s.reportTime(),s.executionTime(),s.enabled(),now(),s.revision())!=1)
+        if(!GrowthHubCoordinator.validSchedule(s))
+            throw new ResponseStatusException(BAD_REQUEST,"Report prima del batch editoriale; pubblicazioni in giorni separati; scadenze in giorni successivi e orari HH:mm");
+        if(db.update("update gh_schedule set report_day=?,report_time=?,execution_time=?,enabled=?,execution_day=?,editorial_expiry_day=?,editorial_expiry_time=?,thumbnail_day=?,thumbnail_time=?,thumbnail_expiry_day=?,thumbnail_expiry_time=?,revision=revision+1,updated_at=? where id=1 and revision=?",
+                s.day(),s.reportTime(),s.executionTime(),s.enabled(),s.executionDay(),s.editorialExpiryDay(),s.editorialExpiryTime(),s.thumbnailDay(),s.thumbnailTime(),s.thumbnailExpiryDay(),s.thumbnailExpiryTime(),now(),s.revision())!=1)
             throw new ResponseStatusException(CONFLICT,"Configurazione cambiata: ricarica");
         return schedule();
     }
@@ -433,16 +458,20 @@ public class GrowthHubStore {
     }
 
     public Optional<Week> startWeek(LocalDate key, OffsetDateTime scheduled, OffsetDateTime execute, String channel) {
+        var config=schedule();
+        var thumbnail=GrowthHubCoordinator.followingSlot(execute,config.thumbnailDay(),config.thumbnailTime());
         var rows = db.query("""
-                insert into gh_week(id,week_start,scheduled_at,execute_at,status,channel_id,expires_at,report_started_at)
-                select ?,?,?,?,'GENERATING',?,?,?
+                insert into gh_week(id,week_start,scheduled_at,execute_at,status,channel_id,expires_at,report_started_at,editorial_expiry_at,thumbnail_execute_at,thumbnail_expiry_at)
+                select ?,?,?,?,'GENERATING',?,?,?,?,?,?
                 where exists(select 1 from gh_schedule where id=1 and enabled)
                     and not exists(select 1 from gh_automation_health where blocked_at is not null)
                 on conflict(week_start) do update set report_started_at=excluded.report_started_at,report_retry_at=null
                 where gh_week.status='GENERATING' and gh_week.report_retry_at<=excluded.report_started_at
                     and gh_week.channel_id=excluded.channel_id and gh_week.execute_at>excluded.report_started_at
                 returning *
-                """, GrowthHubStore::week, uuid(), key, scheduled, execute, channel, scheduled.plusDays(28), now());
+                """, GrowthHubStore::week, uuid(), key, scheduled, execute, channel, scheduled.plusDays(28), now(),
+                GrowthHubCoordinator.followingSlot(execute,config.editorialExpiryDay(),config.editorialExpiryTime()),thumbnail,
+                GrowthHubCoordinator.followingSlot(thumbnail,config.thumbnailExpiryDay(),config.thumbnailExpiryTime()));
         return rows.stream().findFirst();
     }
     public Week week(String id) {
