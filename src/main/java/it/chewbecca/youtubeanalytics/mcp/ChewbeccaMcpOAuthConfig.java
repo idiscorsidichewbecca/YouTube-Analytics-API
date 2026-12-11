@@ -7,6 +7,7 @@ import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPublicKeySpec;
 import java.util.Base64;
+import java.util.Collections;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.util.List;
@@ -19,6 +20,7 @@ import com.nimbusds.jose.proc.SecurityContext;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.jdbc.core.JdbcOperations;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.server.authorization.JdbcOAuth2AuthorizationService;
 import org.springframework.security.oauth2.server.authorization.JdbcOAuth2AuthorizationConsentService;
 import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService;
@@ -38,7 +40,10 @@ import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.server.authorization.authentication.ClientSecretAuthenticationProvider;
+import org.springframework.security.oauth2.server.authorization.authentication.OAuth2RefreshTokenAuthenticationProvider;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.client.InMemoryRegisteredClientRepository;
@@ -47,6 +52,10 @@ import org.springframework.security.oauth2.server.authorization.settings.Authori
 import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
 import org.springframework.security.oauth2.server.authorization.settings.TokenSettings;
 import org.springframework.security.oauth2.server.authorization.token.JwtEncodingContext;
+import org.springframework.security.oauth2.server.authorization.token.DelegatingOAuth2TokenGenerator;
+import org.springframework.security.oauth2.server.authorization.token.JwtGenerator;
+import org.springframework.security.oauth2.server.authorization.token.OAuth2AccessTokenGenerator;
+import org.springframework.security.oauth2.server.authorization.token.OAuth2RefreshTokenGenerator;
 import org.springframework.security.oauth2.server.authorization.token.OAuth2TokenCustomizer;
 import org.springframework.security.oauth2.server.authorization.OAuth2TokenType;
 import org.springframework.security.web.SecurityFilterChain;
@@ -67,11 +76,29 @@ public class ChewbeccaMcpOAuthConfig {
     @Bean
     @Order(1)
     SecurityFilterChain authorizationServerChain(HttpSecurity http,
-        @Value("${app.mcp.public-url}") String base) throws Exception {
+        @Value("${app.mcp.public-url}") String base, McpPublicRefresh publicRefresh,
+        RegisteredClientRepository clients, JWKSource<SecurityContext> jwkSource, OAuth2TokenCustomizer<JwtEncodingContext> mcpTokenCustomizer) throws Exception {
         OAuth2AuthorizationServerConfigurer as = OAuth2AuthorizationServerConfigurer.authorizationServer();
+        var existingClient = clients.findByClientId(McpPublicRefresh.CLIENT_ID);
+        var jwtGenerator = new JwtGenerator(new NimbusJwtEncoder(jwkSource));
+        jwtGenerator.setJwtCustomizer(mcpTokenCustomizer);
+        var tokenGenerator = new DelegatingOAuth2TokenGenerator(jwtGenerator, new OAuth2AccessTokenGenerator(),
+                publicRefresh::initialToken, new OAuth2RefreshTokenGenerator());
         http.securityMatcher(as.getEndpointsMatcher())
-            .with(as, server -> server.clientAuthentication(client ->
-                client.authenticationProviders(ChewbeccaMcpOAuthConfig::configureClientSecretEncoder)))
+            .with(as, server -> server
+                .clientAuthentication(client -> client
+                    .authenticationConverter(McpPublicRefresh::convert)
+                    .authenticationProvider(publicRefresh)
+                    .authenticationProviders(ChewbeccaMcpOAuthConfig::configureClientSecretEncoder))
+                .authorizationServerMetadataEndpoint(metadata -> metadata.authorizationServerMetadataCustomizer(builder -> {
+                    if (existingClient.getClientAuthenticationMethods().contains(ClientAuthenticationMethod.NONE)) {
+                        builder.tokenEndpointAuthenticationMethod(ClientAuthenticationMethod.NONE.getValue());
+                    }
+                }))
+                .tokenGenerator(tokenGenerator)
+                .tokenEndpoint(endpoint -> endpoint.authenticationProviders(providers -> providers.replaceAll(
+                    provider -> provider instanceof OAuth2RefreshTokenAuthenticationProvider
+                            ? rotatePublicRefresh(provider, publicRefresh) : provider))))
             .authorizeHttpRequests(a -> a.anyRequest().authenticated())
             .exceptionHandling(e -> e.authenticationEntryPoint(new LoginUrlAuthenticationEntryPoint("/login")))
             .csrf(csrf -> csrf.ignoringRequestMatchers(as.getEndpointsMatcher()));
@@ -95,6 +122,20 @@ public class ChewbeccaMcpOAuthConfig {
             }
         }, SecurityContextHolderFilter.class);
         return http.build();
+    }
+
+    private static AuthenticationProvider rotatePublicRefresh(AuthenticationProvider delegate, McpPublicRefresh publicRefresh) {
+        return new AuthenticationProvider() {
+            @Override
+            public Authentication authenticate(Authentication authentication) {
+                return publicRefresh.rotate(delegate, authentication);
+            }
+
+            @Override
+            public boolean supports(Class<?> authentication) {
+                return delegate.supports(authentication);
+            }
+        };
     }
 
     static void configureClientSecretEncoder(List<AuthenticationProvider> providers) {
@@ -131,7 +172,7 @@ public class ChewbeccaMcpOAuthConfig {
             @Value("${MCP_CLIENT_SECRET_HASH:}") String secretHash,
             @Value("${MCP_AUTOMATION_REDIRECT_URI:${app.mcp.redirect-uri}}") String automationRedirect,
             @Value("${MCP_AUTOMATION_CLIENT_SECRET_HASH:}") String automationSecretHash) {
-        var existing = chatGptClient("chewbecca-chatgpt", redirect, secretHash, "MCP_CLIENT_SECRET_HASH");
+        var existing = chatGptClient(McpPublicRefresh.CLIENT_ID, redirect, secretHash, "MCP_CLIENT_SECRET_HASH");
         if (automationSecretHash == null || automationSecretHash.isBlank()) {
             return new InMemoryRegisteredClientRepository(existing);
         }
@@ -145,6 +186,7 @@ public class ChewbeccaMcpOAuthConfig {
                 UUID.nameUUIDFromBytes(clientId.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString())
             .clientId(clientId)
             .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+            .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
             .redirectUri(redirect)
             .scope("shorts:read")
             .scope("shorts:write")
@@ -154,7 +196,6 @@ public class ChewbeccaMcpOAuthConfig {
                 .refreshTokenTimeToLive(Duration.ofDays(30))
                 .reuseRefreshTokens(false)
                 .build());
-        // Spring issues refresh tokens only for the confidential clients in this setup.
         if (secretHash == null || secretHash.isBlank()) {
             client.clientAuthenticationMethod(ClientAuthenticationMethod.NONE);
         } else {
@@ -163,10 +204,15 @@ public class ChewbeccaMcpOAuthConfig {
             }
             client.clientSecret(secretHash)
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
-                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
-                .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN);
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST);
         }
         return client.build();
+    }
+
+    @Bean
+    McpPublicRefresh mcpPublicRefresh(RegisteredClientRepository clients, OAuth2AuthorizationService authorizations,
+            JdbcTemplate jdbc) {
+        return new McpPublicRefresh(clients, authorizations, jdbc);
     }
 
     @Bean
@@ -249,7 +295,8 @@ public class ChewbeccaMcpOAuthConfig {
         String audience = base.replaceAll("/+$", "") + "/mcp";
         return context -> {
             if (OAuth2TokenType.ACCESS_TOKEN.equals(context.getTokenType())) {
-                context.getClaims().audience(List.of(audience));
+                // Spring Security's JDBC mapper allowlists singletonList, unlike List.of.
+                context.getClaims().audience(Collections.singletonList(audience));
             }
         };
     }

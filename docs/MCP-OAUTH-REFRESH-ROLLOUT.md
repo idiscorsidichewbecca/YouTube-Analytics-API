@@ -1,5 +1,11 @@
 # MCP OAuth refresh rollout
 
+## Existing ChatGPT connection
+
+The public `chewbecca-chatgpt` client uses authorization code with S256 PKCE and receives a rotating refresh token. Grants issued before this update need one reconnection to receive their first refresh token. Keep the existing app, client ID and redirect URI. Apply migrations V19 and V20. Verify a read-only `chewbecca_hub_status` call after the 30-minute access-token lifetime in the scheduled context. A replayed public refresh token invalidates that grant, requiring reconnection.
+
+## Original confidential-mode rollout (historical)
+
 The previous public PKCE client cannot obtain refresh tokens in Spring Authorization Server 1.5.8. The access token expires after 30 minutes. This patch adds a confidential client mode using standard Spring Authorization Server support and JDBC persistence.
 
 ## Isolated automation pilot

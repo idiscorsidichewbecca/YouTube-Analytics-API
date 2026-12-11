@@ -53,12 +53,14 @@ class ChewbeccaMcpOAuthPersistenceTest {
     }
 
     @Test
-    void publicModeRemainsPkceOnlyAndCannotRefresh() {
+    void publicModeRequiresPkceAndRotatesRefreshTokens() {
         var clients = config.registeredClientRepository(REDIRECT, "", REDIRECT, "");
         var client = clients.findByClientId("chewbecca-chatgpt");
         assertThat(client.getClientAuthenticationMethods()).containsExactly(ClientAuthenticationMethod.NONE);
-        assertThat(client.getAuthorizationGrantTypes()).containsExactly(AuthorizationGrantType.AUTHORIZATION_CODE);
+        assertThat(client.getAuthorizationGrantTypes()).containsExactlyInAnyOrder(
+            AuthorizationGrantType.AUTHORIZATION_CODE, AuthorizationGrantType.REFRESH_TOKEN);
         assertThat(client.getClientSettings().isRequireProofKey()).isTrue();
+        assertThat(client.getTokenSettings().isReuseRefreshTokens()).isFalse();
         assertThat(clients.findByClientId("chewbecca-chatgpt-automation")).isNull();
     }
 
