@@ -576,7 +576,7 @@ public class GrowthHubStore {
                 source_id,source_revision,source_choice,status,created_at,expires_at,durable_payload)
                 values(?,?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?)
                 """,id,week.id(),member,input.kind(),input.targetId(),input.key(),input.title(),input.reason(),input.beforeText(),
-                input.afterText(),input.sourceId(),input.sourceRevision(),input.sourceChoice(),time,time.plusDays(15),durable);
+                input.afterText(),input.sourceId(),input.sourceRevision(),input.sourceChoice(),time,GrowthHubCoordinator.approvalExpiry(week.executeAt()),durable);
         return findTask(id);
     }
 
@@ -715,10 +715,11 @@ public class GrowthHubStore {
             OffsetDateTime due=null;
             if(!manual&&"APPROVED".equals(decision)) {
                 Instant deadline="VIDEO_TITLE".equals(task.kind())?publicationDeadline(id):null;
-                due=deadline!=null?time.plusSeconds(1)
-                        :time.isBefore(week.executeAt())?week.executeAt():GrowthHubCoordinator.nextExecution(time,schedule());
-                if(deadline!=null&&!deadline.isAfter(due.toInstant().plusSeconds(120)))
-                    throw new ResponseStatusException(CONFLICT,"Pubblicazione troppo vicina o già avvenuta");
+                due=week.executeAt();
+                if(!time.isBefore(due))
+                    throw new ResponseStatusException(CONFLICT,"Approvazioni chiuse per il batch domenicale");
+                if(deadline!=null&&!deadline.isAfter(due.toInstant()))
+                    throw new ResponseStatusException(CONFLICT,"Il video esce prima del batch domenicale");
                 if(!due.plusHours(24).isBefore(week.expiresAt()))
                     throw new ResponseStatusException(CONFLICT,"Finestra residua insufficiente; richiedi una nuova proposta");
             }
@@ -814,6 +815,24 @@ public class GrowthHubStore {
         }
     }
 
+    void expirePendingProposals() {
+        var time=now();
+        tx.executeWithoutResult(txStatus->{
+            var expired=db.query("""
+                    update gh_task set status='EXPIRED',result_code='WINDOW_EXPIRED',completed_at=?,revision=revision+1
+                    where status='PENDING' and expires_at<=? returning *
+                    """,GrowthHubStore::task,time,time);
+            cleanExpiredTasks(expired);
+        });
+    }
+
+    private void cleanExpiredTasks(List<Task> tasks) {
+        tasks.forEach(task->{
+            audit(task,task.memberId(),"EXPIRED");
+            if("VIDEO_THUMBNAIL".equals(task.kind()))db.update("delete from gh_thumbnail_image where task_id=?",task.id());
+        });
+    }
+
     // Only the isolated Hub database is affected. Uncertain writes are never automatically replayed.
     public void recoverExecution() {
         var time=now();
@@ -828,10 +847,7 @@ public class GrowthHubStore {
                     where ((status='PENDING' or (status='APPROVED' and kind='MANUAL')) and expires_at<=?)
                     or (status='APPROVED' and kind<>'MANUAL' and greatest(execution_due_at,execution_retry_at)<=?) returning *
                     """,GrowthHubStore::task,time,time,time.minusHours(24));
-            expired.forEach(task->{
-                audit(task,task.memberId(),"EXPIRED");
-                if("VIDEO_THUMBNAIL".equals(task.kind()))db.update("delete from gh_thumbnail_image where task_id=?",task.id());
-            });
+            cleanExpiredTasks(expired);
         });
     }
 

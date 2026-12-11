@@ -4,7 +4,7 @@ insert into gh_member(id,display_name,responsibility) values ('simone','Simone',
 
 create table gh_schedule (id integer primary key check (id=1), report_day integer not null check(report_day between 1 and 7), report_time time not null, execution_time time not null, enabled boolean not null default false, revision integer not null default 1, updated_at timestamptz not null default now());
 
-insert into gh_schedule(id,report_day,report_time,execution_time,enabled) values (1,7,'15:00','07:00',false);
+insert into gh_schedule(id,report_day,report_time,execution_time,enabled) values (1,1,'09:10','19:00',false);
 
 create table gh_week (id varchar(36) primary key, week_start date not null unique, scheduled_at timestamptz not null, execute_at timestamptz not null, status varchar(24) not null check(status in ('GENERATING','READY','PARTIAL','FAILED')), channel_id varchar(64) not null, created_at timestamptz not null default now(), expires_at timestamptz not null, finished_at timestamptz);
 
