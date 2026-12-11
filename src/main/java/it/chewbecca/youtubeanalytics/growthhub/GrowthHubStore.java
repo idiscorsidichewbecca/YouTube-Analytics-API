@@ -37,6 +37,7 @@ public class GrowthHubStore {
     private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder(12);
     private final AtomicBoolean queueChanged=new AtomicBoolean(true);
     private static final int MAX_PROPOSALS=15;
+    static int proposalLimit(String member) { return "filippo".equals(member)?5:MAX_PROPOSALS; }
 
     public GrowthHubStore(@Value("${app.growth-hub.jdbc-url:}") String url,
                           @Value("${app.growth-hub.username:}") String username,
@@ -496,7 +497,7 @@ public class GrowthHubStore {
                 where t.member_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind<>'MANUAL'
                 order by t.created_at desc,t.id limit 100
                 """,GrowthHubStore::task,memberId,now());
-        return new Overview(member,reports(memberId),tasks,activeCount(memberId),MAX_PROPOSALS,channelScore(),socialDashboard(memberId));
+        return new Overview(member,reports(memberId),tasks,activeCount(memberId),proposalLimit(memberId),channelScore(),socialDashboard(memberId));
     }
 
     /** Shared editorial/analytics snapshot only; no private member task payloads or raw comments. */
@@ -531,9 +532,10 @@ public class GrowthHubStore {
     }
 
     private boolean canPropose(Week week,String member,String key) {
-        if(activeCount(member)>=MAX_PROPOSALS)return false;
+        int limit=proposalLimit(member);
+        if(activeCount(member)>=limit)return false;
         Integer weekly=db.queryForObject("select count(*) from gh_proposal_registry where week_id=? and member_id=?",Integer.class,week.id(),member);
-        if(weekly!=null&&weekly>=MAX_PROPOSALS)return false;
+        if(weekly!=null&&weekly>=limit)return false;
         Integer duplicates=db.queryForObject("""
                 select count(*) from gh_proposal_registry p
                 where p.member_id=? and p.key_hash=? and (p.week_id=? or p.discarded_at>?)
@@ -552,7 +554,7 @@ public class GrowthHubStore {
 
     public void assertCanStage(Week week,String member,String key) {
         if(!canPropose(week,member,key))
-            throw new ResponseStatusException(CONFLICT,"Limite di 15 proposte, intervento già presente/scartato o periodo di osservazione di 14 giorni non concluso");
+            throw new ResponseStatusException(CONFLICT,"Limite di "+proposalLimit(member)+" proposte, intervento già presente/scartato o periodo di osservazione di 14 giorni non concluso");
     }
 
     private boolean unchangedExpired(String member,TaskInput input) {
@@ -576,7 +578,7 @@ public class GrowthHubStore {
                 source_id,source_revision,source_choice,status,created_at,expires_at,durable_payload)
                 values(?,?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?)
                 """,id,week.id(),member,input.kind(),input.targetId(),input.key(),input.title(),input.reason(),input.beforeText(),
-                input.afterText(),input.sourceId(),input.sourceRevision(),input.sourceChoice(),time,GrowthHubCoordinator.approvalExpiry(week.executeAt()),durable);
+                input.afterText(),input.sourceId(),input.sourceRevision(),input.sourceChoice(),time,GrowthHubCoordinator.taskApprovalExpiry(week,input.kind()),durable);
         return findTask(id);
     }
 
@@ -603,7 +605,7 @@ public class GrowthHubStore {
             throw new ResponseStatusException(BAD_REQUEST,"Serve una modifica automatica concreta con prima e dopo differenti");
         return tx.execute(s->{
             var locked=one(db.query("select * from gh_week where id=? for update",GrowthHubStore::week,week.id()),"Settimana non trovata");
-            if(!List.of("READY","PARTIAL").contains(locked.status())||!now().isBefore(locked.executeAt()))
+            if(!List.of("READY","PARTIAL").contains(locked.status())||!now().isBefore(GrowthHubCoordinator.taskExecutionAt(locked,input.kind())))
                 throw new ResponseStatusException(CONFLICT,"Finestra nuove proposte chiusa");
             lockMember(member);
             assertCanStage(locked,member,input.key());
@@ -715,9 +717,9 @@ public class GrowthHubStore {
             OffsetDateTime due=null;
             if(!manual&&"APPROVED".equals(decision)) {
                 Instant deadline="VIDEO_TITLE".equals(task.kind())?publicationDeadline(id):null;
-                due=week.executeAt();
+                due=GrowthHubCoordinator.taskExecutionAt(week,task.kind());
                 if(!time.isBefore(due))
-                    throw new ResponseStatusException(CONFLICT,"Approvazioni chiuse per il batch domenicale");
+                    throw new ResponseStatusException(CONFLICT,"Approvazioni chiuse per il batch previsto");
                 if(deadline!=null&&!deadline.isAfter(due.toInstant()))
                     throw new ResponseStatusException(CONFLICT,"Il video esce prima del batch domenicale");
                 if(!due.plusHours(24).isBefore(week.expiresAt()))
@@ -752,17 +754,21 @@ public class GrowthHubStore {
     }
 
     public Optional<Task> claimNext() {
+        var day=now().atZoneSameInstant(ZoneId.of("Europe/Rome")).getDayOfWeek();
+        if(day!=DayOfWeek.SUNDAY&&day!=DayOfWeek.MONDAY)return Optional.empty();
+        boolean thumbnailDay=day==DayOfWeek.MONDAY;
         return tx.execute(s->{
             var rows=db.query("""
                     select t.* from gh_task t join gh_week w on w.id=t.week_id join gh_member m on m.id=t.member_id
                     where t.status='APPROVED' and t.kind<>'MANUAL' and m.active=true
+                    and (t.kind='VIDEO_THUMBNAIL')=?
                     and t.decided_by=t.member_id and t.decided_at<t.execution_due_at
                     and greatest(t.execution_due_at,t.execution_retry_at)<=?
                     and exists(select 1 from gh_schedule where id=1 and enabled)
                     and not exists(select 1 from gh_automation_health where blocked_at is not null)
                     and greatest(t.execution_due_at,t.execution_retry_at)>? and w.expires_at>? and w.status in ('READY','PARTIAL')
                     order by greatest(t.execution_due_at,t.execution_retry_at),t.created_at,t.id limit 1 for update of t skip locked
-                    """,GrowthHubStore::task,now(),now().minusHours(24),now());
+                    """,GrowthHubStore::task,thumbnailDay,now(),now().minusHours(24),now());
             if(rows.isEmpty())return Optional.empty();
             var t=rows.getFirst();
             int n=db.update("update gh_task set status='EXECUTING',execution_started_at=?,revision=revision+1 where id=? and status='APPROVED' and revision=?",
@@ -786,13 +792,17 @@ public class GrowthHubStore {
     }
 
     void deferTask(Task task, OffsetDateTime retryAt) {
+        var next=GrowthHubCoordinator.nextLaneRetry(task.executionDueAt(),retryAt,task.kind());
         tx.executeWithoutResult(t -> {
             int updated = db.update("""
                     update gh_task set status='APPROVED',result_code='API_BUDGET',execution_retry_at=?,
                         execution_started_at=null,revision=revision+1
                     where id=? and status='EXECUTING' and revision=?
-                    """, retryAt, task.id(), task.revision());
-            if (updated == 1) audit(findTask(task.id()), task.memberId(), "API_BUDGET");
+                    """, next, task.id(), task.revision());
+            if (updated == 1) {
+                db.update("update gh_week set expires_at=greatest(expires_at,?) where id=?",next.plusDays(28),task.weekId());
+                audit(findTask(task.id()), task.memberId(), "API_BUDGET");
+            }
         });
     }
 
