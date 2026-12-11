@@ -6,6 +6,43 @@ import static org.assertj.core.api.Assertions.*;
 import static it.chewbecca.youtubeanalytics.growthhub.GrowthHubStore.Schedule;
 
 class GrowthHubCoordinatorTest {
+    @Test void adminTestsReuseOpenWeekAndLeaseIndependentStepsSequentially() throws InterruptedException {
+        var clock=Clock.fixed(Instant.parse("2026-12-11T14:00:00Z"),ZoneOffset.UTC);
+        var store=org.mockito.Mockito.mock(GrowthHubStore.class);
+        var memory=org.mockito.Mockito.mock(GrowthHubMemoryGuard.class);
+        org.mockito.Mockito.when(store.schedulingAllowed()).thenReturn(true);
+        org.mockito.Mockito.when(memory.available()).thenReturn(true);
+        var key=LocalDate.of(2026,12,7);
+        var week=new GrowthHubStore.Week("week",key,OffsetDateTime.parse("2026-12-07T09:10+01:00"),
+                OffsetDateTime.parse("2026-12-13T19:00+01:00"),"PARTIAL","channel",
+                OffsetDateTime.parse("2027-01-04T09:10+01:00"),OffsetDateTime.parse("2026-12-14T09:00+01:00"),
+                OffsetDateTime.parse("2026-12-14T12:00+01:00"),OffsetDateTime.parse("2026-12-15T09:00+01:00"));
+        org.mockito.Mockito.when(store.openDiscoveryWeek(key)).thenReturn(java.util.Optional.of(week));
+        org.mockito.Mockito.when(store.week("week")).thenReturn(week);
+        var hub=new GrowthHubCoordinator(store,null,null,null,null,memory,clock,true,null,null,null,null,null,null);
+        try {
+            var run=hub.requestTest("ALL");
+            for(int i=0;i<200&&!"WAITING_RUNNER".equals(hub.testStatus().steps().get(1).state());i++)Thread.sleep(10);
+            assertThat(hub.testStatus().steps().getFirst().state()).isEqualTo("REUSED");
+            assertThat(hub.claimTest("THUMBNAILS")).containsEntry("claimed",false);
+            assertThat(hub.claimTest("RECENT")).containsEntry("claimed",true);
+            assertThat(hub.claimTest("RECENT")).containsEntry("claimed",false);
+            assertThat(hub.claimTest("MID")).containsEntry("claimed",false);
+            assertThatThrownBy(()->hub.requestTest("THUMBNAILS")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+            hub.finishTest(run.id(),"RECENT",false,"Provider non disponibile");
+            assertThat(hub.claimTest("MID")).containsEntry("claimed",true);
+            hub.finishTest(run.id(),"MID",true,"0 candidati");
+            assertThat(hub.claimTest("HISTORICAL")).containsEntry("claimed",true);
+            hub.finishTest(run.id(),"HISTORICAL",true,"0 candidati");
+            assertThat(hub.claimTest("THUMBNAILS")).containsEntry("claimed",true);
+            hub.finishTest(run.id(),"THUMBNAILS",true,"0 candidati");
+            assertThat(hub.claimTest("RESULTS")).containsEntry("claimed",true);
+            hub.finishTest(run.id(),"RESULTS",true,"0 risultati");
+            assertThat(hub.testStatus().steps()).noneMatch(s->java.util.Set.of("QUEUED","WAITING_RUNNER","RUNNING").contains(s.state()));
+            org.mockito.Mockito.verify(store).repairOpenWeekCalendar(key);
+        } finally {hub.stop();}
+    }
+
     @Test void instagramOperationsHaveExplicitOwners() {
         for(String kind:java.util.List.of("IG_COMMENT_REPLY","IG_COMMENT_HIDE","IG_CAPTION_EDIT")){
             for(String member:java.util.List.of("simone","matteo-galli","filippo","pietro","nicola","matteo-segalla")){
