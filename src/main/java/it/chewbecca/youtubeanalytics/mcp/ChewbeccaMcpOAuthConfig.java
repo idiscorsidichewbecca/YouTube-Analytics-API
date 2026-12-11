@@ -7,6 +7,7 @@ import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPublicKeySpec;
 import java.util.Base64;
+import java.util.Collections;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.util.List;
@@ -76,8 +77,9 @@ public class ChewbeccaMcpOAuthConfig {
     @Order(1)
     SecurityFilterChain authorizationServerChain(HttpSecurity http,
         @Value("${app.mcp.public-url}") String base, McpPublicRefresh publicRefresh,
-        JWKSource<SecurityContext> jwkSource, OAuth2TokenCustomizer<JwtEncodingContext> mcpTokenCustomizer) throws Exception {
+        RegisteredClientRepository clients, JWKSource<SecurityContext> jwkSource, OAuth2TokenCustomizer<JwtEncodingContext> mcpTokenCustomizer) throws Exception {
         OAuth2AuthorizationServerConfigurer as = OAuth2AuthorizationServerConfigurer.authorizationServer();
+        var existingClient = clients.findByClientId(McpPublicRefresh.CLIENT_ID);
         var jwtGenerator = new JwtGenerator(new NimbusJwtEncoder(jwkSource));
         jwtGenerator.setJwtCustomizer(mcpTokenCustomizer);
         var tokenGenerator = new DelegatingOAuth2TokenGenerator(jwtGenerator, new OAuth2AccessTokenGenerator(),
@@ -88,6 +90,11 @@ public class ChewbeccaMcpOAuthConfig {
                     .authenticationConverter(McpPublicRefresh::convert)
                     .authenticationProvider(publicRefresh)
                     .authenticationProviders(ChewbeccaMcpOAuthConfig::configureClientSecretEncoder))
+                .authorizationServerMetadataEndpoint(metadata -> metadata.authorizationServerMetadataCustomizer(builder -> {
+                    if (existingClient.getClientAuthenticationMethods().contains(ClientAuthenticationMethod.NONE)) {
+                        builder.tokenEndpointAuthenticationMethod(ClientAuthenticationMethod.NONE.getValue());
+                    }
+                }))
                 .tokenGenerator(tokenGenerator)
                 .tokenEndpoint(endpoint -> endpoint.authenticationProviders(providers -> providers.replaceAll(
                     provider -> provider instanceof OAuth2RefreshTokenAuthenticationProvider
@@ -288,7 +295,8 @@ public class ChewbeccaMcpOAuthConfig {
         String audience = base.replaceAll("/+$", "") + "/mcp";
         return context -> {
             if (OAuth2TokenType.ACCESS_TOKEN.equals(context.getTokenType())) {
-                context.getClaims().audience(List.of(audience));
+                // Spring Security's JDBC mapper allowlists singletonList, unlike List.of.
+                context.getClaims().audience(Collections.singletonList(audience));
             }
         };
     }

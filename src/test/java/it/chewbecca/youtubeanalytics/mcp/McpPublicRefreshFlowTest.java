@@ -35,6 +35,7 @@ import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -79,6 +80,8 @@ class McpPublicRefreshFlowTest {
 
     @Test
     void existingClientRefreshesWithoutLoginAndReplayInvalidatesTheLatestToken() throws Exception {
+        mvc.perform(get("/.well-known/oauth-authorization-server"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.token_endpoint_auth_methods_supported", hasItem("none")));
         var first = initialTokens();
         var refresh = first.path("refresh_token").asText();
         assertThat(refresh).isNotBlank();
