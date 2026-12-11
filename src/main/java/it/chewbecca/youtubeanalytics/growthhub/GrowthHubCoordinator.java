@@ -44,7 +44,7 @@ public class GrowthHubCoordinator {
     private final GrowthHubInstagram instagram;
     private final GrowthHubApiBudget budget;
     private Instant nextScoreCheck=Instant.EPOCH;
-    private Instant nextDiscoveryCheck=Instant.EPOCH;
+    private LocalDate lastApprovalExpiry;
     private final Clock clock;
     private final boolean dryRun;
     private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor(
@@ -79,7 +79,7 @@ public class GrowthHubCoordinator {
                 "dryRun",dryRun,"workerCount",1,"chunkSize",5,
                 "automationHealth", health, "apiBudget", budget.snapshot(),
                 "schedulingAllowed", schedule.enabled() && health.stream().noneMatch(job -> job.blockedAt() != null),
-                "note","L'orario configurato vale per i prossimi report; le scadenze già salvate sono immutabili.");
+                "note","Esecuzione domenica sera. Le proposte in attesa scadono lunedì alle 09:00.");
     }
 
     static LocalDate weekKey(LocalDate date) { return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); }
@@ -87,17 +87,12 @@ public class GrowthHubCoordinator {
         return key.plusDays(s.day()-1L).atTime(s.reportTime()).atZone(ROME).toOffsetDateTime();
     }
     static OffsetDateTime executionAt(LocalDate key,Schedule s) {
-        return key.plusDays(s.day()-1L).with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atTime(s.executionTime()).atZone(ROME).toOffsetDateTime();
+        return key.plusDays(6).atTime(s.executionTime()).atZone(ROME).toOffsetDateTime();
     }
 
-    static OffsetDateTime nextExecution(OffsetDateTime after,Schedule s) {
-        var local=after.atZoneSameInstant(ROME);
-        var key=weekKey(local.toLocalDate()).minusWeeks(1);
-        for(int i=0;i<4;i++) {
-            var slot=executionAt(key.plusWeeks(i),s);
-            if(slot.isAfter(after))return slot;
-        }
-        throw new IllegalStateException("Prossima esecuzione non calcolabile");
+    static OffsetDateTime approvalExpiry(OffsetDateTime execution) {
+        return execution.atZoneSameInstant(ROME).toLocalDate()
+                .with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atTime(9,0).atZone(ROME).toOffsetDateTime();
     }
 
     private void safeTick() {
@@ -108,6 +103,11 @@ public class GrowthHubCoordinator {
         var now=clock.instant().atZone(ROME);
         if(!now.toLocalDate().equals(lastMaintenance)) {
             store.maintenance();lastMaintenance=now.toLocalDate();
+        }
+        if (now.getDayOfWeek()==DayOfWeek.MONDAY && !now.toLocalTime().isBefore(LocalTime.of(9,0))
+                && !now.toLocalDate().equals(lastApprovalExpiry)) {
+            store.expirePendingProposals();
+            lastApprovalExpiry=now.toLocalDate();
         }
         if (Duration.between(refreshedQueue, clock.instant()).compareTo(Duration.ofHours(1)) >= 0) {
             store.recoverExecution();
@@ -138,57 +138,6 @@ public class GrowthHubCoordinator {
                 store.observeCompletedBatches();
             }
             nextDue = store.nextDue();
-        }
-        if (!clock.instant().isBefore(nextDiscoveryCheck) && memory.available()) {
-            nextDiscoveryCheck = clock.instant().plus(Duration.ofMinutes(30));
-            store.openDiscoveryWeek(weekKey(now.toLocalDate())).ifPresent(this::discoverRelaunches);
-        }
-    }
-
-    private void discoverRelaunches(Week week) {
-        var claim = store.claimDiscovery();
-        if (claim.isEmpty()) return;
-        var slot = claim.get();
-        try {
-            var occupied = store.occupiedVideoSources();
-            occupied.addAll(edits.cooling());
-            var destinations = new HashSet<String>();
-            int staged = 0;
-            int attempts = 0;
-            for (var candidate : growth.relaunchCandidates(occupied)) {
-                if (staged >= 1 || attempts >= 3) break;
-                if (occupied.contains(candidate.sourceId()) || occupied.contains(candidate.destinationId())
-                        || destinations.contains(candidate.destinationId())) continue;
-                attempts++;
-                String terms = String.join(", ", candidate.common()).replace("ordine66", "Ordine 66");
-                String history = candidate.destinationViews() == null ? "Vista recente dello storico non disponibile."
-                        : "Video storico: " + candidate.destinationViews() + " visualizzazioni nella stessa finestra.";
-                String reason = "Rilancio del catalogo. Il video recente ha " + candidate.sourceViews()
-                        + " visualizzazioni dal " + candidate.from() + " al " + candidate.to()
-                        + " e condivide con «" + candidate.destinationTitle() + "» questi temi nel titolo: " + terms + ". "
-                        + history + " Il collegamento offre un approfondimento pertinente da verificare prima di approvare.";
-                try {
-                    stageLinks(week.id(), candidate.sourceId(), List.of(candidate.destinationId()), reason);
-                    occupied.add(candidate.sourceId());
-                    destinations.add(candidate.destinationId());
-                    staged++;
-                } catch (ResponseStatusException rejected) {
-                    if (rejected.getStatusCode().value() != 409) throw rejected;
-                    if (!store.schedulingAllowed()) break;
-                } catch (IllegalArgumentException staleCandidate) {
-                    log.debug("growth_hub_discovery candidate no longer eligible");
-                }
-            }
-            store.finishDiscovery(slot, "SUCCEEDED", staged == 0 ? "NO_CANDIDATES" : null, slot.plusDays(2));
-        } catch (GrowthHubApiBudget.Deferred deferred) {
-            store.finishDiscovery(slot, "DEFERRED", "API_BUDGET", deferred.retryAt());
-        } catch (GoogleApiException error) {
-            boolean quota = YouTubeStudioClient.quota(error);
-            store.finishDiscovery(slot, quota ? "DEFERRED" : "FAILED", quota ? "API_BUDGET" : "DISCOVERY_UNAVAILABLE",
-                    quota ? budget.nextReset() : slot.plusDays(2));
-        } catch (RuntimeException error) {
-            store.finishDiscovery(slot, "FAILED", "DISCOVERY_UNAVAILABLE", slot.plusDays(2));
-            log.warn("growth_hub_discovery outcome=FAILED exception={}", error.getClass().getSimpleName());
         }
     }
 
@@ -273,8 +222,8 @@ public class GrowthHubCoordinator {
         var draft=edits.prepare(videoId,action,reason,options,List.of());
         String proposed=draft.options().get(selected);
         Instant publishAt="TITLE".equals(action)?advisor.ownedScheduledPublication(videoId):null;
-        if(publishAt!=null&&!publishAt.isAfter(clock.instant().plus(Duration.ofMinutes(2))))
-            throw new ResponseStatusException(CONFLICT,"Pubblicazione troppo vicina per una nuova approvazione");
+        if(publishAt!=null&&!publishAt.isAfter(w.executeAt().toInstant()))
+            throw new ResponseStatusException(CONFLICT,"Il video esce prima del batch domenicale");
         var input=new TaskInput("VIDEO_"+action,videoId,"video:"+videoId,
                 action.equals("TITLE")?"Aggiorna il titolo":"Aggiorna la descrizione",reason,
                 draft.previous(),proposed,draft.id(),draft.revision(),choice);
