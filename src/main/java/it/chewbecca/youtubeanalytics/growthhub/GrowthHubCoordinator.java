@@ -44,7 +44,6 @@ public class GrowthHubCoordinator {
     private final GrowthHubInstagram instagram;
     private final GrowthHubApiBudget budget;
     private Instant nextScoreCheck=Instant.EPOCH;
-    private LocalDate lastApprovalExpiry;
     private final Clock clock;
     private final boolean dryRun;
     private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor(
@@ -79,7 +78,7 @@ public class GrowthHubCoordinator {
                 "dryRun",dryRun,"workerCount",1,"chunkSize",5,
                 "automationHealth", health, "apiBudget", budget.snapshot(),
                 "schedulingAllowed", schedule.enabled() && health.stream().noneMatch(job -> job.blockedAt() != null),
-                "note","Editoriale: domenica sera, scadenza lunedì 09:00. Copertine: lunedì 12:00, scadenza martedì 09:00 (Europe/Rome).");
+                "note","Editoriale: "+DayOfWeek.of(schedule.executionDay())+" "+schedule.executionTime()+", scadenza "+DayOfWeek.of(schedule.editorialExpiryDay())+" "+schedule.editorialExpiryTime()+". Copertine: "+DayOfWeek.of(schedule.thumbnailDay())+" "+schedule.thumbnailTime()+", scadenza "+DayOfWeek.of(schedule.thumbnailExpiryDay())+" "+schedule.thumbnailExpiryTime()+" (Europe/Rome).");
     }
 
     static LocalDate weekKey(LocalDate date) { return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); }
@@ -87,7 +86,7 @@ public class GrowthHubCoordinator {
         return key.plusDays(s.day()-1L).atTime(s.reportTime()).atZone(ROME).toOffsetDateTime();
     }
     static OffsetDateTime executionAt(LocalDate key,Schedule s) {
-        return key.plusDays(6).atTime(s.executionTime()).atZone(ROME).toOffsetDateTime();
+        return key.plusDays(s.executionDay()-1L).atTime(s.executionTime()).atZone(ROME).toOffsetDateTime();
     }
 
     static OffsetDateTime approvalExpiry(OffsetDateTime execution) {
@@ -95,10 +94,26 @@ public class GrowthHubCoordinator {
                 .with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atTime(9,0).atZone(ROME).toOffsetDateTime();
     }
 
+    static OffsetDateTime followingSlot(OffsetDateTime due,int isoDay,LocalTime time) {
+        return due.atZoneSameInstant(ROME).toLocalDate()
+                .with(TemporalAdjusters.next(DayOfWeek.of(isoDay))).atTime(time).atZone(ROME).toOffsetDateTime();
+    }
+
+    static boolean validSchedule(Schedule s) {
+        for(int day:new int[]{s.executionDay(),s.editorialExpiryDay(),s.thumbnailDay(),s.thumbnailExpiryDay()})
+            if(day<1||day>7)return false;
+        for(var time:List.of(s.editorialExpiryTime(),s.thumbnailTime(),s.thumbnailExpiryTime()))
+            if(time.getSecond()!=0||time.getNano()!=0)return false;
+        if(s.executionDay().equals(s.thumbnailDay())||s.executionDay().equals(s.editorialExpiryDay())||s.thumbnailDay().equals(s.thumbnailExpiryDay()))return false;
+        var key=LocalDate.of(2026,1,5);
+        var due=executionAt(key,s);
+        return scheduledAt(key,s).isBefore(due);
+    }
+
     static boolean thumbnail(String kind) { return "VIDEO_THUMBNAIL".equals(kind); }
 
     static OffsetDateTime taskExecutionAt(Week week,String kind) {
-        return thumbnail(kind)
+        return thumbnail(kind)&&week.thumbnailExecuteAt()!=null ? week.thumbnailExecuteAt() : thumbnail(kind)
                 ? week.executeAt().atZoneSameInstant(ROME).toLocalDate()
                     .with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atTime(12,0).atZone(ROME).toOffsetDateTime()
                 : week.executeAt();
@@ -106,7 +121,8 @@ public class GrowthHubCoordinator {
 
     static OffsetDateTime taskApprovalExpiry(Week week,String kind) {
         var due=taskExecutionAt(week,kind);
-        if(!thumbnail(kind))return approvalExpiry(due);
+        if(!thumbnail(kind))return week.editorialExpiryAt()!=null?week.editorialExpiryAt():approvalExpiry(due);
+        if(week.thumbnailExpiryAt()!=null)return week.thumbnailExpiryAt();
         return due.atZoneSameInstant(ROME).toLocalDate().plusDays(1)
                 .atTime(9,0).atZone(ROME).toOffsetDateTime();
     }
@@ -115,7 +131,7 @@ public class GrowthHubCoordinator {
     static OffsetDateTime nextLaneRetry(OffsetDateTime originalDue,OffsetDateTime earliest,String kind) {
         var base=originalDue.atZoneSameInstant(ROME);
         var candidate=earliest.atZoneSameInstant(ROME);
-        var day=thumbnail(kind)?DayOfWeek.MONDAY:DayOfWeek.SUNDAY;
+        var day=base.getDayOfWeek();
         var date=candidate.toLocalDate().with(TemporalAdjusters.nextOrSame(day));
         var slot=date.atTime(base.toLocalTime()).atZone(ROME);
         if(date.equals(candidate.toLocalDate())&&slot.isBefore(candidate))slot=candidate;
@@ -132,11 +148,8 @@ public class GrowthHubCoordinator {
         if(!now.toLocalDate().equals(lastMaintenance)) {
             store.maintenance();lastMaintenance=now.toLocalDate();
         }
-        if ((now.getDayOfWeek()==DayOfWeek.MONDAY || now.getDayOfWeek()==DayOfWeek.TUESDAY) && !now.toLocalTime().isBefore(LocalTime.of(9,0))
-                && !now.toLocalDate().equals(lastApprovalExpiry)) {
-            store.expirePendingProposals();
-            lastApprovalExpiry=now.toLocalDate();
-        }
+        // Each proposal has its own persisted deadline; check it irrespective of the configured weekday.
+        store.expirePendingProposals();
         if (Duration.between(refreshedQueue, clock.instant()).compareTo(Duration.ofHours(1)) >= 0) {
             store.recoverExecution();
             store.recoverDiscovery();

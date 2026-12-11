@@ -127,4 +127,30 @@ class GrowthHubCoordinatorTest {
         assertThat(GrowthHubCoordinator.nextLaneRetry(thumbnail,OffsetDateTime.parse("2026-12-22T09:00:00+01:00"),"VIDEO_THUMBNAIL"))
                 .isEqualTo(OffsetDateTime.parse("2026-12-28T12:00:00+01:00"));
     }
+
+    @org.junit.jupiter.api.Test
+    void adminCalendarUsesConfiguredDaysAndPreservesWeekSnapshots() {
+        var schedule=new Schedule(1,LocalTime.of(9,10),LocalTime.of(18,30),true,1,
+                6,7,LocalTime.of(10,0),2,LocalTime.of(13,0),3,LocalTime.of(8,0));
+        assertThat(GrowthHubCoordinator.validSchedule(schedule)).isTrue();
+        var key=LocalDate.of(2026,12,14);
+        var due=GrowthHubCoordinator.executionAt(key,schedule);
+        assertThat(due).isEqualTo(OffsetDateTime.parse("2026-12-19T18:30:00+01:00"));
+        var thumb=GrowthHubCoordinator.followingSlot(due,schedule.thumbnailDay(),schedule.thumbnailTime());
+        assertThat(thumb).isEqualTo(OffsetDateTime.parse("2026-12-22T13:00:00+01:00"));
+        var week=new GrowthHubStore.Week("week",key,GrowthHubCoordinator.scheduledAt(key,schedule),due,"READY","channel",due.plusDays(28),
+                GrowthHubCoordinator.followingSlot(due,schedule.editorialExpiryDay(),schedule.editorialExpiryTime()),
+                thumb,GrowthHubCoordinator.followingSlot(thumb,schedule.thumbnailExpiryDay(),schedule.thumbnailExpiryTime()));
+        assertThat(GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_THUMBNAIL")).isEqualTo(thumb);
+        assertThat(GrowthHubCoordinator.taskApprovalExpiry(week,"VIDEO_THUMBNAIL")).isEqualTo(OffsetDateTime.parse("2026-12-23T08:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.taskApprovalExpiry(week,"VIDEO_TITLE")).isEqualTo(OffsetDateTime.parse("2026-12-20T10:00:00+01:00"));
+        assertThat(GrowthHubCoordinator.nextLaneRetry(thumb,thumb.plusDays(1),"VIDEO_THUMBNAIL")).isEqualTo(thumb.plusWeeks(1));
+    }
+
+    @org.junit.jupiter.api.Test
+    void adminCalendarRejectsSharedPublicationDay() {
+        var schedule=new Schedule(1,LocalTime.of(9,10),LocalTime.of(18,30),true,1,
+                7,1,LocalTime.of(9,0),7,LocalTime.NOON,2,LocalTime.of(9,0));
+        assertThat(GrowthHubCoordinator.validSchedule(schedule)).isFalse();
+    }
 }
