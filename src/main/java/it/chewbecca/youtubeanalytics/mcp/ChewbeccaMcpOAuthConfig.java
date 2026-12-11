@@ -76,9 +76,12 @@ public class ChewbeccaMcpOAuthConfig {
     @Bean
     @Order(1)
     SecurityFilterChain authorizationServerChain(HttpSecurity http,
-        @Value("${app.mcp.public-url}") String base, McpPublicRefresh publicRefresh,
-        RegisteredClientRepository clients, JWKSource<SecurityContext> jwkSource, OAuth2TokenCustomizer<JwtEncodingContext> mcpTokenCustomizer) throws Exception {
+        @Value("${app.mcp.public-url}") String base, RegisteredClientRepository clients,
+        OAuth2AuthorizationService authorizations, JdbcTemplate jdbc, JWKSource<SecurityContext> jwkSource,
+        OAuth2TokenCustomizer<JwtEncodingContext> mcpTokenCustomizer) throws Exception {
         OAuth2AuthorizationServerConfigurer as = OAuth2AuthorizationServerConfigurer.authorizationServer();
+        // Keep this provider out of the application-wide AuthenticationManager used for admin login.
+        var publicRefresh = new McpPublicRefresh(clients, authorizations, jdbc);
         var existingClient = clients.findByClientId(McpPublicRefresh.CLIENT_ID);
         var jwtGenerator = new JwtGenerator(new NimbusJwtEncoder(jwkSource));
         jwtGenerator.setJwtCustomizer(mcpTokenCustomizer);
@@ -207,12 +210,6 @@ public class ChewbeccaMcpOAuthConfig {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST);
         }
         return client.build();
-    }
-
-    @Bean
-    McpPublicRefresh mcpPublicRefresh(RegisteredClientRepository clients, OAuth2AuthorizationService authorizations,
-            JdbcTemplate jdbc) {
-        return new McpPublicRefresh(clients, authorizations, jdbc);
     }
 
     @Bean
