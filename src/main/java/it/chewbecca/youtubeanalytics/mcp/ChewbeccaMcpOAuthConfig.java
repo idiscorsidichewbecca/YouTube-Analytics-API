@@ -27,8 +27,10 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
+import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
@@ -36,6 +38,7 @@ import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.server.authorization.authentication.ClientSecretAuthenticationProvider;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.client.InMemoryRegisteredClientRepository;
@@ -67,7 +70,8 @@ public class ChewbeccaMcpOAuthConfig {
         @Value("${app.mcp.public-url}") String base) throws Exception {
         OAuth2AuthorizationServerConfigurer as = OAuth2AuthorizationServerConfigurer.authorizationServer();
         http.securityMatcher(as.getEndpointsMatcher())
-            .with(as, Customizer.withDefaults())
+            .with(as, server -> server.clientAuthentication(client ->
+                client.authenticationProviders(ChewbeccaMcpOAuthConfig::configureClientSecretEncoder)))
             .authorizeHttpRequests(a -> a.anyRequest().authenticated())
             .exceptionHandling(e -> e.authenticationEntryPoint(new LoginUrlAuthenticationEntryPoint("/login")))
             .csrf(csrf -> csrf.ignoringRequestMatchers(as.getEndpointsMatcher()));
@@ -91,6 +95,16 @@ public class ChewbeccaMcpOAuthConfig {
             }
         }, SecurityContextHolderFilter.class);
         return http.build();
+    }
+
+    static void configureClientSecretEncoder(List<AuthenticationProvider> providers) {
+        // Client hashes carry the {bcrypt} algorithm ID. The login encoder expects a raw bcrypt hash.
+        var encoder = PasswordEncoderFactories.createDelegatingPasswordEncoder();
+        for (var provider : providers) {
+            if (provider instanceof ClientSecretAuthenticationProvider clientSecretProvider) {
+                clientSecretProvider.setPasswordEncoder(encoder);
+            }
+        }
     }
 
     @Bean

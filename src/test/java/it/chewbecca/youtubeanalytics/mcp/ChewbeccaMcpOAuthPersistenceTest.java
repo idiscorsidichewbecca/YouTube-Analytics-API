@@ -2,6 +2,8 @@ package it.chewbecca.youtubeanalytics.mcp;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,10 +13,14 @@ import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2RefreshToken;
+import org.springframework.security.oauth2.server.authorization.InMemoryOAuth2AuthorizationService;
 import org.springframework.security.oauth2.server.authorization.OAuth2Authorization;
 import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationConsent;
 import org.springframework.security.oauth2.server.authorization.OAuth2TokenType;
+import org.springframework.security.oauth2.server.authorization.authentication.ClientSecretAuthenticationProvider;
+import org.springframework.security.oauth2.server.authorization.authentication.OAuth2ClientAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,10 +28,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ChewbeccaMcpOAuthPersistenceTest {
     private static final String REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect";
+    private static final String TEST_SECRET = "test-only-client-secret-not-for-production";
     private final ChewbeccaMcpOAuthConfig config = new ChewbeccaMcpOAuthConfig();
 
     private String secretHash() {
-        return "{bcrypt}" + new BCryptPasswordEncoder().encode("test-only-client-secret-not-for-production");
+        return "{bcrypt}" + new BCryptPasswordEncoder().encode(TEST_SECRET);
+    }
+
+    @Test
+    void clientSecretProviderRecognizesTheConfiguredBcryptFormat() {
+        var clientId = "chewbecca-chatgpt-automation";
+        var clients = config.registeredClientRepository(REDIRECT, "", REDIRECT, secretHash());
+        var provider = new ClientSecretAuthenticationProvider(clients, new InMemoryOAuth2AuthorizationService());
+        provider.setPasswordEncoder(new BCryptPasswordEncoder());
+
+        ChewbeccaMcpOAuthConfig.configureClientSecretEncoder(List.of(provider));
+
+        var token = new OAuth2ClientAuthenticationToken(clientId, ClientAuthenticationMethod.CLIENT_SECRET_BASIC,
+            TEST_SECRET, Map.of());
+        assertThat(provider.authenticate(token).isAuthenticated()).isTrue();
+        var incorrect = new OAuth2ClientAuthenticationToken(clientId, ClientAuthenticationMethod.CLIENT_SECRET_BASIC,
+            "incorrect-secret", Map.of());
+        assertThatThrownBy(() -> provider.authenticate(incorrect)).isInstanceOf(OAuth2AuthenticationException.class);
     }
 
     @Test
