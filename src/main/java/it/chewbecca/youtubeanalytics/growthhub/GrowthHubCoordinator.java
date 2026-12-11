@@ -79,7 +79,7 @@ public class GrowthHubCoordinator {
                 "dryRun",dryRun,"workerCount",1,"chunkSize",5,
                 "automationHealth", health, "apiBudget", budget.snapshot(),
                 "schedulingAllowed", schedule.enabled() && health.stream().noneMatch(job -> job.blockedAt() != null),
-                "note","Esecuzione domenica sera. Le proposte in attesa scadono lunedì alle 09:00.");
+                "note","Editoriale: domenica sera, scadenza lunedì 09:00. Copertine: lunedì 12:00, scadenza martedì 09:00 (Europe/Rome).");
     }
 
     static LocalDate weekKey(LocalDate date) { return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); }
@@ -95,6 +95,34 @@ public class GrowthHubCoordinator {
                 .with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atTime(9,0).atZone(ROME).toOffsetDateTime();
     }
 
+    static boolean thumbnail(String kind) { return "VIDEO_THUMBNAIL".equals(kind); }
+
+    static OffsetDateTime taskExecutionAt(Week week,String kind) {
+        return thumbnail(kind)
+                ? week.executeAt().atZoneSameInstant(ROME).toLocalDate()
+                    .with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atTime(12,0).atZone(ROME).toOffsetDateTime()
+                : week.executeAt();
+    }
+
+    static OffsetDateTime taskApprovalExpiry(Week week,String kind) {
+        var due=taskExecutionAt(week,kind);
+        if(!thumbnail(kind))return approvalExpiry(due);
+        return due.atZoneSameInstant(ROME).toLocalDate().plusDays(1)
+                .atTime(9,0).atZone(ROME).toOffsetDateTime();
+    }
+
+    /** Quota retries stay in the original lane; never consume the other lane's day. */
+    static OffsetDateTime nextLaneRetry(OffsetDateTime originalDue,OffsetDateTime earliest,String kind) {
+        var base=originalDue.atZoneSameInstant(ROME);
+        var candidate=earliest.atZoneSameInstant(ROME);
+        var day=thumbnail(kind)?DayOfWeek.MONDAY:DayOfWeek.SUNDAY;
+        var date=candidate.toLocalDate().with(TemporalAdjusters.nextOrSame(day));
+        var slot=date.atTime(base.toLocalTime()).atZone(ROME);
+        if(date.equals(candidate.toLocalDate())&&slot.isBefore(candidate))slot=candidate;
+        if(slot.isBefore(base))slot=base;
+        return slot.toOffsetDateTime();
+    }
+
     private void safeTick() {
         try { tick(); }
         catch(RuntimeException e) { log.warn("growth_hub_tick outcome=ERROR exception={}",e.getClass().getSimpleName()); }
@@ -104,7 +132,7 @@ public class GrowthHubCoordinator {
         if(!now.toLocalDate().equals(lastMaintenance)) {
             store.maintenance();lastMaintenance=now.toLocalDate();
         }
-        if (now.getDayOfWeek()==DayOfWeek.MONDAY && !now.toLocalTime().isBefore(LocalTime.of(9,0))
+        if ((now.getDayOfWeek()==DayOfWeek.MONDAY || now.getDayOfWeek()==DayOfWeek.TUESDAY) && !now.toLocalTime().isBefore(LocalTime.of(9,0))
                 && !now.toLocalDate().equals(lastApprovalExpiry)) {
             store.expirePendingProposals();
             lastApprovalExpiry=now.toLocalDate();
