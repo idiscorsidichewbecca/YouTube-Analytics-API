@@ -138,7 +138,7 @@ class GrowthHubCoordinatorTest {
         assertThat(due).isEqualTo(OffsetDateTime.parse("2026-12-19T18:30:00+01:00"));
         var thumb=GrowthHubCoordinator.followingSlot(due,schedule.thumbnailDay(),schedule.thumbnailTime());
         assertThat(thumb).isEqualTo(OffsetDateTime.parse("2026-12-22T13:00:00+01:00"));
-        var week=new Week("week",key,GrowthHubCoordinator.scheduledAt(key,schedule),due,"READY","channel",due.plusDays(28),
+        var week=new GrowthHubStore.Week("week",key,GrowthHubCoordinator.scheduledAt(key,schedule),due,"READY","channel",due.plusDays(28),
                 GrowthHubCoordinator.followingSlot(due,schedule.editorialExpiryDay(),schedule.editorialExpiryTime()),
                 thumb,GrowthHubCoordinator.followingSlot(thumb,schedule.thumbnailExpiryDay(),schedule.thumbnailExpiryTime()));
         assertThat(GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_THUMBNAIL")).isEqualTo(thumb);
