@@ -2,11 +2,17 @@ package it.chewbecca.youtubeanalytics.mcp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import it.chewbecca.youtubeanalytics.chatgpt.ChatGptBridgeAuthenticationFilter;
+import it.chewbecca.youtubeanalytics.chatgpt.ChatGptBridgeProperties;
+import it.chewbecca.youtubeanalytics.config.AppSecurityProperties;
+import it.chewbecca.youtubeanalytics.config.SecurityConfig;
+import it.chewbecca.youtubeanalytics.security.ApiKeyAuthenticationFilter;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.util.Base64;
 import javax.sql.DataSource;
+import org.springframework.mock.web.MockHttpSession;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,18 +42,22 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItem;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.security.test.web.servlet.response.SecurityMockMvcResultMatchers.authenticated;
+import static org.springframework.security.test.web.servlet.response.SecurityMockMvcResultMatchers.unauthenticated;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringJUnitWebConfig({ChewbeccaMcpOAuthConfig.class, McpPublicRefreshFlowTest.WebTestConfig.class})
+@SpringJUnitWebConfig({ChewbeccaMcpOAuthConfig.class, SecurityConfig.class, McpPublicRefreshFlowTest.WebTestConfig.class})
 @TestPropertySource(properties = "app.mcp.enabled=true")
 class McpPublicRefreshFlowTest {
     private static final String ISSUER = "https://example.test";
     private static final String REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect";
+    private static final String ADMIN_USER = "owner";
+    private static final String ADMIN_PASSWORD = "local-test-password";
     private static final String CLIENT = McpPublicRefresh.CLIENT_ID;
     private static final String VERIFIER = "integration-test-pkce-verifier-with-adequate-length-1234";
 
@@ -74,7 +84,7 @@ class McpPublicRefreshFlowTest {
     void setUp() {
         mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
         var client = clients.findByClientId(CLIENT);
-        consents.save(OAuth2AuthorizationConsent.withId(client.getId(), "owner")
+        consents.save(OAuth2AuthorizationConsent.withId(client.getId(), ADMIN_USER)
                 .authority(new SimpleGrantedAuthority("SCOPE_shorts:read")).build());
     }
 
@@ -103,10 +113,19 @@ class McpPublicRefreshFlowTest {
         assertThat(jdbc.queryForObject("select count(*) from mcp_retired_refresh_token", Integer.class)).isZero();
     }
 
+    @Test
+    void adminLoginRejectsWrongPassword() throws Exception {
+        mvc.perform(post("/login").param("username", ADMIN_USER).param("password", "wrong-password"))
+                .andExpect(redirectedUrl("/login?error")).andExpect(unauthenticated());
+    }
+
     private JsonNode initialTokens() throws Exception {
+        var login = mvc.perform(post("/login").param("username", ADMIN_USER).param("password", ADMIN_PASSWORD))
+                .andExpect(status().is3xxRedirection()).andExpect(authenticated().withUsername(ADMIN_USER)).andReturn();
+        var session = (MockHttpSession) login.getRequest().getSession(false);
         var challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
                 MessageDigest.getInstance("SHA-256").digest(VERIFIER.getBytes(StandardCharsets.US_ASCII)));
-        var authorize = mvc.perform(get("/oauth2/authorize").with(user("owner"))
+        var authorize = mvc.perform(get("/oauth2/authorize").session(session)
                 .queryParam("response_type", "code").queryParam("client_id", CLIENT).queryParam("redirect_uri", REDIRECT)
                 .queryParam("scope", "shorts:read").queryParam("state", "test-state")
                 .queryParam("code_challenge", challenge).queryParam("code_challenge_method", "S256"))
@@ -131,6 +150,21 @@ class McpPublicRefreshFlowTest {
     @EnableWebSecurity
     @EnableWebMvc
     static class WebTestConfig {
+        @Bean
+        AppSecurityProperties securityProperties() {
+            return new AppSecurityProperties(ADMIN_USER, ADMIN_PASSWORD, null, null, false);
+        }
+
+        @Bean
+        ApiKeyAuthenticationFilter apiKeyFilter(AppSecurityProperties properties) {
+            return new ApiKeyAuthenticationFilter(properties, new ObjectMapper());
+        }
+
+        @Bean
+        ChatGptBridgeAuthenticationFilter bridgeFilter() {
+            return new ChatGptBridgeAuthenticationFilter(new ChatGptBridgeProperties(false, null, null));
+        }
+
         @Bean(destroyMethod = "shutdown")
         EmbeddedDatabase database() {
             return new EmbeddedDatabaseBuilder().generateUniqueName(true).setType(EmbeddedDatabaseType.H2)
