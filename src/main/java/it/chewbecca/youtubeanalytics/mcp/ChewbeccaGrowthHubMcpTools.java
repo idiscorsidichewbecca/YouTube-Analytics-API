@@ -52,6 +52,12 @@ public class ChewbeccaGrowthHubMcpTools {
                 termina senza chiamate ai provider o scritture alternative in Neon. Le letture manuali restano consultabili.
                 Per le nuove proposte usa una settimana READY o PARTIAL ancora aperta. Non cambia la configurazione.
                 """,Map.of(),List.of(),READ,args->out(hub.status())),
+            tool.tool("chewbecca_hub_test_claim","Prende uno step di test richiesto dall'Admin, solo se i prerequisiti sono completati. Nessuna approvazione o pubblicazione. Se claimed=false non eseguire un test. Usa weekId e runId restituiti.",
+                Map.of("job",strings("RECENT","MID","HISTORICAL","THUMBNAILS","RESULTS")),List.of("job"),APPROVAL,
+                args->out(hub.claimTest(required(args,"job")))),
+            tool.tool("chewbecca_hub_test_finish","Conferma esito reale dello step di test già preso; specifica SUCCESS solo dopo verifica, oppure FAILED con blocco concreto. Non approva, non pubblica, non ripete lo step.",
+                Map.of("run_id",text(),"job",strings("RECENT","MID","HISTORICAL","THUMBNAILS","RESULTS"),"outcome",strings("SUCCESS","FAILED"),"detail",text()),List.of("run_id","job","outcome","detail"),APPROVAL,
+                args->out(hub.finishTest(required(args,"run_id"),required(args,"job"),"SUCCESS".equals(required(args,"outcome")),required(args,"detail")))),
             tool.tool("chewbecca_hub_member_report",DATA+"""
                 Legge il report di una persona per la settimana indicata, insieme alle attività già registrate.
                 Sono dati interni del canale. L'accesso MCP è dell'amministratore, non un login individuale.

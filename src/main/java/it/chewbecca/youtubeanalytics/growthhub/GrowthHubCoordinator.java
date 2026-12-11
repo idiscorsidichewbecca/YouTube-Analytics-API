@@ -65,6 +65,112 @@ public class GrowthHubCoordinator {
     @PostConstruct void start() { worker.scheduleWithFixedDelay(this::safeTick,10,60,TimeUnit.SECONDS); }
     @PreDestroy void stop() { worker.shutdownNow(); }
 
+    // Manual runs share the native report worker. External jobs are leased to a connected
+    // ChatGPT runner; the backend must not pretend to invoke a ChatGPT scheduled task.
+    private static final List<String> TEST_JOBS=List.of("REPORT","RECENT","MID","HISTORICAL","THUMBNAILS","RESULTS");
+    public record TestStep(String job,String state,String detail,Instant startedAt,Instant finishedAt) {}
+    public record TestRun(String id,String weekId,List<TestStep> steps,Instant createdAt) {}
+    private String testId,testWeek;
+    private Instant testCreated;
+    private final List<TestStep> testSteps=new ArrayList<>();
+    private boolean testActive() {
+        return testSteps.stream().anyMatch(s->Set.of("QUEUED","WAITING_RUNNER","RUNNING").contains(s.state()));
+    }
+    public synchronized TestRun testStatus() {
+        expireTestLease();
+        return new TestRun(testId,testWeek,List.copyOf(testSteps),testCreated);
+    }
+    public synchronized TestRun requestTest(String job) {
+        expireTestLease();
+        if(testActive())throw new ResponseStatusException(CONFLICT,"Test già in corso");
+        if(!"ALL".equals(job)&&!TEST_JOBS.contains(job))throw new ResponseStatusException(BAD_REQUEST,"Automazione sconosciuta");
+        if(!store.schedulingAllowed()||!memory.available())throw new ResponseStatusException(CONFLICT,"Schedulazioni bloccate o memoria insufficiente");
+        testId=UUID.randomUUID().toString();testWeek=null;testCreated=clock.instant();testSteps.clear();
+        // Every external job requires an open week; report preparation is the prerequisite.
+        var jobs="ALL".equals(job)?TEST_JOBS:"REPORT".equals(job)?List.of(job):List.of("REPORT",job);
+        for(String name:jobs)testSteps.add(new TestStep(name,"QUEUED","",null,null));
+        worker.execute(this::prepareTest);
+        return testStatus();
+    }
+    private synchronized void setTestStep(int index,String state,String detail) {
+        var old=testSteps.get(index);var now=clock.instant();
+        testSteps.set(index,new TestStep(old.job(),state,detail,
+                "RUNNING".equals(state)?now:old.startedAt(),
+                Set.of("SUCCEEDED","FAILED","BLOCKED","REUSED","EXPIRED").contains(state)?now:null));
+    }
+    private void prepareTest() {
+        synchronized(this) {setTestStep(0,"RUNNING","Verifica settimana e report");}
+        try {
+            var key=weekKey(clock.instant().atZone(ROME).toLocalDate());
+            store.repairOpenWeekCalendar(key);
+            var open=store.openDiscoveryWeek(key);
+            boolean reused=open.isPresent();
+            if(open.isEmpty()) {
+                var s=store.schedule();
+                if(!clock.instant().isBefore(executionAt(key,s).toInstant()))
+                    throw new IllegalStateException("Finestra settimanale chiusa");
+                collectReport(key,s);
+                open=store.openDiscoveryWeek(key);
+            }
+            var week=open.orElseThrow(()->new IllegalStateException("Report non disponibile"));
+            if(week.thumbnailExecuteAt()==null||week.thumbnailExpiryAt()==null)
+                throw new IllegalStateException("Calendario copertine non disponibile");
+            synchronized(this) {
+                testWeek=week.id();
+                setTestStep(0,reused?"REUSED":"SUCCEEDED",reused?"Report esistente: "+week.status():"Report generato: "+week.status());
+                advanceTest();
+            }
+        } catch(RuntimeException e) {
+            synchronized(this) {
+                setTestStep(0,"FAILED","Report o settimana non disponibile: "+e.getClass().getSimpleName());
+                for(int i=1;i<testSteps.size();i++)setTestStep(i,"BLOCKED","Prerequisito settimana/report non disponibile");
+            }
+        }
+    }
+    private void advanceTest() {
+        for(int i=1;i<testSteps.size();i++) {
+            if(!"QUEUED".equals(testSteps.get(i).state()))continue;
+            // The scans use disjoint time bands; serialize access without treating a
+            // failed independent scan as a failed prerequisite of the next one.
+            setTestStep(i,"WAITING_RUNNER","In attesa del runner ChatGPT connesso");return;
+        }
+    }
+    private void expireTestLease() {
+        for(int i=1;i<testSteps.size();i++) {
+            var step=testSteps.get(i);
+            boolean expired="RUNNING".equals(step.state())&&step.startedAt().plus(Duration.ofHours(2)).isBefore(clock.instant())
+                    ||"WAITING_RUNNER".equals(step.state())&&testCreated.plus(Duration.ofHours(12)).isBefore(clock.instant());
+            if(expired) {setTestStep(i,"EXPIRED","Runner non confermato; nessun retry automatico");advanceTest();}
+        }
+    }
+    public synchronized Map<String,Object> claimTest(String job) {
+        expireTestLease();
+        if(!store.schedulingAllowed()||!memory.available())throw new ResponseStatusException(CONFLICT,"Schedulazioni bloccate o memoria insufficiente");
+        for(int i=1;i<testSteps.size();i++) {
+            var step=testSteps.get(i);
+            if(!step.job().equals(job)||!"WAITING_RUNNER".equals(step.state()))continue;
+            var week=store.week(testWeek);
+            if(!List.of("READY","PARTIAL").contains(week.status())||!clock.instant().isBefore(week.executeAt().toInstant())) {
+                setTestStep(i,"BLOCKED","Settimana non più aperta");advanceTest();return Map.of("claimed",false);
+            }
+            setTestStep(i,"RUNNING","Runner connesso");
+            return Map.of("claimed",true,"runId",testId,"weekId",testWeek,"job",job);
+        }
+        return Map.of("claimed",false);
+    }
+    public synchronized TestRun finishTest(String runId,String job,boolean success,String detail) {
+        expireTestLease();
+        if(!Objects.equals(testId,runId))throw new ResponseStatusException(CONFLICT,"Test non corrente");
+        if(detail==null||detail.isBlank()||detail.length()>500)throw new ResponseStatusException(BAD_REQUEST,"Esito richiesto (max 500 caratteri)");
+        for(int i=1;i<testSteps.size();i++) {
+            var step=testSteps.get(i);
+            if(step.job().equals(job)&&"RUNNING".equals(step.state())) {
+                setTestStep(i,success?"SUCCEEDED":"FAILED",detail);advanceTest();return testStatus();
+            }
+        }
+        throw new ResponseStatusException(CONFLICT,"Step non in esecuzione");
+    }
+
     public Schedule schedule() { return store.schedule(); }
     public Map<String,Object> resumeAutomation() {
         store.resumeAutomation();
@@ -159,6 +265,7 @@ public class GrowthHubCoordinator {
         }
         if (store.consumeQueueChange()) nextDue = store.nextDue();
         var s = store.schedule();
+        store.repairOpenWeekCalendar(weekKey(now.toLocalDate()));
         if (!s.enabled() || !store.schedulingAllowed() || !memory.available()) return;
         if (!clock.instant().isBefore(nextScoreCheck)) {
             nextScoreCheck = clock.instant().plus(Duration.ofHours(6));
