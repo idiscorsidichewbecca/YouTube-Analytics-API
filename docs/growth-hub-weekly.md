@@ -89,3 +89,28 @@ The feature is initially deployed in dry-run. No external publication, title edi
 ## First access by invitation
 
 Apply `V4__first_access.sql` before deploying. The existing administrator can generate a private single-use invitation for each unconfigured identity (including the separate Hub admin). The Hub admin can invite team members only. Invite links contain a high-entropy secret in the fragment, removed from the browser address on load. The database holds only its digest and seven-day expiry. The invite is consumed atomically when the recipient chooses a password (14 characters minimum). No username-only public registration. The legacy administrator bootstrap remains protected by existing global authentication. The Hub-specific exception handler preserves 401/403/409 HTTP responses instead of mapping them to 500.
+
+
+## Test straordinari Admin
+
+La sezione Admin → Test automazioni consente di richiedere REPORT, RECENT, MID,
+HISTORICAL, THUMBNAILS, RESULTS oppure ALL. Il worker esistente prepara o riutilizza
+la settimana corrente e ripara esclusivamente i campi di calendario nulli di
+settimane aperte, senza rischedulare attività o modificare scadenze già salvate.
+Non pubblica modifiche e non modifica gli orari ricorrenti.
+
+Il runner ChatGPT esterno deve prima chiamare `chewbecca_hub_status`, poi
+`chewbecca_hub_test_claim(job)`. Se claimed è falso non esegue il test. Se vero,
+usa il runId e weekId ricevuti, applica il proprio prompt con budget, cooldown e
+staging PENDING, e chiama `chewbecca_hub_test_finish(run_id,job,outcome,detail)`
+soltanto dopo il riscontro effettivo. Gli step sono serializzati; un errore
+indipendente non blocca gli altri. Un test non sblocca le protezioni di quota,
+autorizzazione, scadenze o approvazione.
+
+**Limiti:** l'API backend non può invocare direttamente le automazioni ChatGPT
+dell'account: serve un runner che interroghi il claim. La coda e il suo stato
+sono attualmente in memoria del singolo worker; un riavvio li cancella, mentre
+le proposte già salvate nel database rimangono. In caso di timeout, non
+ripetere automaticamente un'operazione non confermata: verificare lo staging.
+Prima di abilitare l'esecuzione automatica da Admin, collegare un runner e
+verificare il suo ciclo end-to-end.
