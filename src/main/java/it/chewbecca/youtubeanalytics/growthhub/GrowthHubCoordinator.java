@@ -78,7 +78,7 @@ public class GrowthHubCoordinator {
                 "dryRun",dryRun,"workerCount",1,"chunkSize",5,
                 "automationHealth", health, "apiBudget", budget.snapshot(),
                 "schedulingAllowed", schedule.enabled() && health.stream().noneMatch(job -> job.blockedAt() != null),
-                "note","Editoriale: domenica sera, scadenza lunedì 09:00. Copertine: lunedì 12:00, scadenza martedì 09:00 (Europe/Rome).");
+                "note","Editoriale: "+DayOfWeek.of(schedule.executionDay())+" "+schedule.executionTime()+", scadenza "+DayOfWeek.of(schedule.editorialExpiryDay())+" "+schedule.editorialExpiryTime()+". Copertine: "+DayOfWeek.of(schedule.thumbnailDay())+" "+schedule.thumbnailTime()+", scadenza "+DayOfWeek.of(schedule.thumbnailExpiryDay())+" "+schedule.thumbnailExpiryTime()+" (Europe/Rome).");
     }
 
     static LocalDate weekKey(LocalDate date) { return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); }
