@@ -41,6 +41,30 @@ class VideoOptimizationReviewTest {
     }
 
     @Test
+    void partialThumbnailPreservesItsLetterAndRejectsAnUnattachedOption() {
+        var repository = mock(VideoOptimizationRepository.class);
+        var advisor = mock(PerformanceAdvisor.class);
+        var service = new VideoOptimizationService(repository, advisor, null, null, null, null,
+                new ObjectMapper(), Clock.systemUTC(), new SimpleMeterRegistry(), false);
+        var at = Instant.parse("2026-12-09T12:00:00Z");
+        var hash = "SHA-256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        var draft = new VideoOptimizationRepository.Draft("partial", "owner", "ABCDEFGHIJK", "THUMBNAIL",
+                "APPLIED", 1, "motivazione", "prima", hash, at, at, null,
+                "{\"B\":\"" + hash + "\",\"C\":\"second-hash\"}");
+        when(advisor.channel()).thenReturn("owner");
+        when(repository.draft("owner", draft.id())).thenReturn(draft);
+        byte[] image = {'a', 'b', 'c'};
+
+        assertThat(service.preview(draft.id()).thumbnailOptions()).containsOnlyKeys("B","C");
+        assertThat(service.preview(draft.id()).confirmations()).containsExactly(
+                "CONFERMO THUMBNAIL partial REV 1 B", "CONFERMO THUMBNAIL partial REV 1 C");
+        assertThat(service.applyDashboardThumbnail(draft.id(), 1, "B", hash, image, false).status())
+                .isEqualTo("ALREADY_APPLIED");
+        assertThatThrownBy(() -> service.applyDashboardThumbnail(draft.id(), 1, "A", hash, image, false))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void groupsChangesOnTheSameDayAndMarksOverlapWithAnEarlierChange() {
         var repository = mock(VideoOptimizationRepository.class);
         var advisor = mock(PerformanceAdvisor.class);

@@ -131,6 +131,37 @@ public class ChannelGrowthService {
                         "Ricavi in EUR; non includono necessariamente commissioni Shopping. Nessuna causalità implicita."));
     }
 
+    /** A comparable historical window, including videos that stopped receiving views recently. */
+    public Object historicalRevenue(LocalDate end) {
+        LocalDate to=end.minusDays(28),from=to.minusDays(55);
+        var historical=videos("VIDEO",to).stream()
+                .filter(video->!publishedDay(video).isAfter(end.minusYears(1))).toList();
+        var ids=historical.stream().map(VideoMetadata::videoId).toList();
+        var totals=analytics.getAllVideoRevenue(ids,from,to,"EUR");
+        var recent=analytics.advisorViewTotals(ids,end.minusDays(27),end);
+        var items=historical.stream().filter(video->{
+                    var measured=totals.get(video.videoId());
+                    return measured!=null&&measured.views()>0&&measured.estimatedRevenue()>0;
+                }).sorted(Comparator.comparingDouble((VideoMetadata video)->{
+                    var measured=totals.get(video.videoId());
+                    long current=recent.getOrDefault(video.videoId(),0L);
+                    double loss=Math.max(0,1.0-2.0*current/measured.views());
+                    return measured.estimatedRevenue()*loss;
+                }).reversed().thenComparing(VideoMetadata::videoId)).limit(12)
+                .map(video->{
+                    var measured=totals.get(video.videoId());
+                    var row=new LinkedHashMap<String,Object>();
+                    row.put("videoId",video.videoId());
+                    row.put("title",video.title());
+                    row.put("historicalViews",measured.views());
+                    row.put("historicalRevenueEur",measured.estimatedRevenue());
+                    row.put("recentViews",recent.get(video.videoId()));
+                    return row;
+                }).toList();
+        return Map.of("from",from,"to",to,"recentFrom",end.minusDays(27),"recentTo",end,
+                "catalogSize",historical.size(),"items",items);
+    }
+
     /** Unbiased page of observed long-video conversion inputs, not a top-ranked sample. */
     public Object topicInputs(LocalDate from,LocalDate to,int page,int size){
         if(page<0||page>100||size<1||size>100)throw new IllegalArgumentException("Pagina non valida");
@@ -214,7 +245,7 @@ public class ChannelGrowthService {
                 })
                 .sorted(Comparator.comparing(VideoMetadata::publishedAt).reversed().thenComparing(VideoMetadata::videoId))
                 .limit(12).toList();
-        var destinations = catalog.stream().filter(video -> !publishedDay(video).isAfter(end.minusDays(90)))
+        var destinations = catalog.stream().filter(video -> !publishedDay(video).isAfter(end.minusYears(1)))
                 .map(video -> new RelaunchTitle(video, titleTerms(video.title()))).toList();
         var shortlist = new ArrayList<RelaunchPair>();
         var ids = new LinkedHashSet<String>();

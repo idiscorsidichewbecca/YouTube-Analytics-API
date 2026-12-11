@@ -582,15 +582,16 @@ public class GrowthHubStore {
 
     public Task stage(Week week,String member,TaskInput input) { return stage(week,member,input,null); }
     public Task stage(Week week,String member,TaskInput input,Object payload) {
-        return stage(week,member,input,payload,List.of());
+        return stage(week,member,input,payload,Map.of());
     }
-    public Task stageThumbnail(Week week,TaskInput input,List<byte[]> images) {
-        if(!"VIDEO_THUMBNAIL".equals(input.kind())||(images.size()!=1&&images.size()!=3)
-                ||images.stream().anyMatch(i->i==null||i.length==0||i.length>400000))
-            throw new ResponseStatusException(BAD_REQUEST,"Allega solo C oppure A, B e C, in JPEG entro 400 KB ciascuno");
+    public Task stageThumbnail(Week week,TaskInput input,Map<String,byte[]> images) {
+        if(!"VIDEO_THUMBNAIL".equals(input.kind())||images.isEmpty()
+                ||!Set.of("A","B","C").containsAll(images.keySet())
+                ||images.values().stream().anyMatch(i->i==null||i.length==0||i.length>400000))
+            throw new ResponseStatusException(BAD_REQUEST,"Allega da una a tre copertine A/B/C in JPEG entro 400 KB ciascuna");
         return stage(week,"filippo",input,null,images);
     }
-    private Task stage(Week week,String member,TaskInput input,Object payload,List<byte[]> images) {
+    private Task stage(Week week,String member,TaskInput input,Object payload,Map<String,byte[]> images) {
         String encoded=null;
         if(payload!=null) {
             try { encoded=json.writeValueAsString(payload); }
@@ -612,11 +613,17 @@ public class GrowthHubStore {
                 if(count==null||count+images.size()>30)throw new ResponseStatusException(CONFLICT,"Limite 30 immagini attive raggiunto");
             } else if(!images.isEmpty())throw new ResponseStatusException(BAD_REQUEST,"Tipo non supportato");
             var task=insertTask(locked,member,input,durable);
-            for(int i=0;i<images.size();i++)db.update("insert into gh_thumbnail_image(task_id,choice,image) values(?,?,?)",
-                    task.id(),images.size()==1?"C":String.valueOf((char)('A'+i)),images.get(i));
+            for(var image:images.entrySet())db.update("insert into gh_thumbnail_image(task_id,choice,image) values(?,?,?)",
+                    task.id(),image.getKey(),image.getValue());
             return task;
         });
     }
+    Instant publicationDeadline(String id) {
+        String value=db.queryForObject("select cast(durable_payload as jsonb)->>'publishBefore' from gh_task where id=?",
+                String.class,id);
+        return value==null?null:Instant.parse(value);
+    }
+
     /** Read only an execution-claimed revision; never expose payloads through team APIs. */
     public <T> T executionPayload(Task task,Class<T> type) {
         String body=db.queryForObject("select durable_payload from gh_task where id=? and status='EXECUTING' and revision=?",String.class,task.id(),task.revision());
@@ -699,16 +706,19 @@ public class GrowthHubStore {
                         (r,i)->r.getBytes(1),task.id(),choice),"Copertina non disponibile");
                 try{
                     var options=json.readTree(task.afterText());
-                    int optionIndex=VideoOptimizationService.thumbnailOptionIndex(options.size(),choice);
-                    if(!options.isArray()||optionIndex<0)throw new ResponseStatusException(CONFLICT,"Alternativa non disponibile");
-                    approvedHash=options.path(optionIndex).asText();
+                    approvedHash=VideoOptimizationService.thumbnailOptions(options).get(choice);
+                    if(approvedHash==null)throw new ResponseStatusException(CONFLICT,"Alternativa non disponibile");
                     String actual="SHA-256 "+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image));
                     if(!actual.equals(approvedHash))throw new ResponseStatusException(CONFLICT,"Immagine diversa dalla proposta");
                 }catch(ResponseStatusException e){throw e;}catch(Exception e){throw new ResponseStatusException(CONFLICT,"Immagine non verificabile");}
             }
             OffsetDateTime due=null;
             if(!manual&&"APPROVED".equals(decision)) {
-                due=time.isBefore(week.executeAt())?week.executeAt():GrowthHubCoordinator.nextExecution(time,schedule());
+                Instant deadline="VIDEO_TITLE".equals(task.kind())?publicationDeadline(id):null;
+                due=deadline!=null?time.plusSeconds(1)
+                        :time.isBefore(week.executeAt())?week.executeAt():GrowthHubCoordinator.nextExecution(time,schedule());
+                if(deadline!=null&&!deadline.isAfter(due.toInstant().plusSeconds(120)))
+                    throw new ResponseStatusException(CONFLICT,"Pubblicazione troppo vicina o già avvenuta");
                 if(!due.plusHours(24).isBefore(week.expiresAt()))
                     throw new ResponseStatusException(CONFLICT,"Finestra residua insufficiente; richiedi una nuova proposta");
             }

@@ -499,6 +499,8 @@ function pendingThumbnailLetters(afterText:string|null):string[]{
  try{
   const hashes=JSON.parse(afterText??'null');
   if(Array.isArray(hashes)&&hashes.length===1)return ['C'];
+  if(hashes&&!Array.isArray(hashes)&&typeof hashes==='object')
+   return ['A','B','C'].filter(letter=>typeof hashes[letter]==='string'&&hashes[letter].length>0);
  }catch{/* Existing previews use three alternatives by default. */}
  return ['A','B','C'];
 }

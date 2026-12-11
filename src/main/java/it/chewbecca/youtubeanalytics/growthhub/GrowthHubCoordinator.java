@@ -156,8 +156,9 @@ public class GrowthHubCoordinator {
             int staged = 0;
             int attempts = 0;
             for (var candidate : growth.relaunchCandidates(occupied)) {
-                if (staged >= 2 || attempts >= 4) break;
-                if (occupied.contains(candidate.sourceId()) || destinations.contains(candidate.destinationId())) continue;
+                if (staged >= 1 || attempts >= 3) break;
+                if (occupied.contains(candidate.sourceId()) || occupied.contains(candidate.destinationId())
+                        || destinations.contains(candidate.destinationId())) continue;
                 attempts++;
                 String terms = String.join(", ", candidate.common()).replace("ordine66", "Ordine 66");
                 String history = candidate.destinationViews() == null ? "Vista recente dello storico non disponibile."
@@ -271,18 +272,21 @@ public class GrowthHubCoordinator {
         store.assertCanStage(w,member,"video:"+videoId);
         var draft=edits.prepare(videoId,action,reason,options,List.of());
         String proposed=draft.options().get(selected);
+        Instant publishAt="TITLE".equals(action)?advisor.ownedScheduledPublication(videoId):null;
+        if(publishAt!=null&&!publishAt.isAfter(clock.instant().plus(Duration.ofMinutes(2))))
+            throw new ResponseStatusException(CONFLICT,"Pubblicazione troppo vicina per una nuova approvazione");
         var input=new TaskInput("VIDEO_"+action,videoId,"video:"+videoId,
                 action.equals("TITLE")?"Aggiorna il titolo":"Aggiorna la descrizione",reason,
                 draft.previous(),proposed,draft.id(),draft.revision(),choice);
-        return store.stage(w,member,input);
+        return store.stage(w,member,input,publishAt==null?null:Map.of("publishBefore",publishAt.toString()));
     }
 
-    public Task stageThumbnail(String weekId,String videoId,String reason,List<byte[]> images) {
+    public Task stageThumbnail(String weekId,String videoId,String reason,Map<String,byte[]> images) {
         var w=openWeek(weekId);
         checkVideo(w,"filippo",videoId);
         var draft=edits.prepareHubThumbnail(videoId,reason,images);
         try{
-            String hashes=new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(draft.options());
+            String hashes=new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(draft.thumbnailOptions());
             String title=advisor.ownedTitle(videoId);
             if(title.length()>180)title=title.substring(0,180);
             return store.stageThumbnail(w,new TaskInput("VIDEO_THUMBNAIL",videoId,"video:"+videoId,
@@ -417,7 +421,11 @@ public class GrowthHubCoordinator {
                 state="STALE";code="CHANNEL_CHANGED";
             } else if(supportsAction(t.memberId(),t.kind())&&List.of("VIDEO_TITLE","VIDEO_DESCRIPTION","VIDEO_THUMBNAIL").contains(t.kind())) {
                 var draft=edits.preview(t.sourceId());
-                if(!t.targetId().equals(draft.videoId())||!t.kind().equals("VIDEO_"+draft.action())
+                Instant deadline="VIDEO_TITLE".equals(t.kind())?store.publicationDeadline(t.id()):null;
+                if(deadline!=null&&(!deadline.isAfter(clock.instant())
+                        ||!deadline.equals(advisor.ownedScheduledPublication(t.targetId())))) {
+                    state="STALE";code="PUBLICATION_CHANGED";
+                }else if(!t.targetId().equals(draft.videoId())||!t.kind().equals("VIDEO_"+draft.action())
                         ||!Objects.equals(t.beforeText(),draft.previous())||draft.revision()!=t.sourceRevision()) {
                     state="STALE";code="DRAFT_CHANGED";
                 }else {

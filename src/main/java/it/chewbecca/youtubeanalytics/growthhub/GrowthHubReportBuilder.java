@@ -63,8 +63,9 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"retention",()->{
                             return leaders.get().stream().limit(3).filter(v->"VIDEO".equals(v.video().format())).limit(2).map(v->Map.of("video",v.video(),"retention",growth.retention(v.video().videoId(),from,day))).toList();
                         });
-                        capture(evidence,"calendar",()->calendar.between(week.scheduledAt().toInstant(),week.scheduledAt().plusDays(7).toInstant())
-                                .stream().limit(30).toList());
+                        capture(evidence,"calendar",()->calendar.between(week.scheduledAt().toInstant(),week.scheduledAt().plusDays(14).toInstant())
+                                .stream().filter(YouTubePublicationCalendar.Publication::scheduled)
+                                .sorted(java.util.Comparator.comparing(YouTubePublicationCalendar.Publication::publishAt)).limit(40).toList());
                     }
                     case "matteo-galli" -> {
                         title="Performance e crescita";
@@ -83,6 +84,7 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"editorialDiscovery",discovery);
                         capture(evidence,"revenue",()->growth.rank("REVENUE","ALL",from,day,10));
                         capture(evidence,"rpm",()->growth.rank("RPM","VIDEO",from,day,10));
+                        capture(evidence,"historicalRevenue",()->growth.historicalRevenue(day));
                         capture(evidence,"recentOptimizations",()->edits.reviewRecent(1,5,false));
                     }
                     case "filippo" -> {
@@ -150,20 +152,30 @@ public class GrowthHubReportBuilder {
     }
 
     private Object pendingComments(LocalDate day) {
-        // Use the previous seven Italian calendar days. Never retain author identifiers or raw text in a report.
-        String cursor=null;int scanned=0;
+        // Keep a bounded sample of recent and older unanswered threads without retaining raw text.
+        int scanned=0;
+        boolean complete=true;
         Map<String,Map<String,String>> pending=new LinkedHashMap<>();
-        for(int p=0;p<2;p++) {
-            var result=comments.list("CUSTOM",null,day.minusDays(6),day,cursor,20,"published");
-            scanned+=result.comments().size();
-            for(var row:result.comments()) {
-                if(row.canReply()&&!row.hasChannelReply()&&pending.size()<10)
-                    pending.putIfAbsent(row.threadId(),Map.of("threadId",row.threadId(),"commentId",row.comment().id(),"videoId",row.videoId()));
+        for(int window=0;window<2;window++) {
+            LocalDate from=window==0?day.minusDays(6):day.minusDays(29);
+            LocalDate to=window==0?day:day.minusDays(7);
+            String cursor=null;
+            for(int page=0;page<2;page++) {
+                var result=comments.list("CUSTOM",null,from,to,cursor,25,"published");
+                scanned+=result.comments().size();
+                int candidateLimit=window==0?15:25;
+                for(var row:result.comments()) {
+                    if(row.canReply()&&!row.hasChannelReply()&&pending.size()<candidateLimit)
+                        pending.putIfAbsent(row.threadId(),Map.of("threadId",row.threadId(),
+                                "commentId",row.comment().id(),"videoId",row.videoId()));
+                }
+                cursor=result.nextPageToken();
+                if(cursor==null||cursor.isBlank())break;
             }
-            cursor=result.nextPageToken();if(cursor==null||cursor.isBlank())break;
+            complete&=cursor==null||cursor.isBlank();
         }
-        return Map.of("scanned",scanned,"pendingCandidates",pending.size(),"complete",cursor==null||cursor.isBlank(),
-                "items",List.copyOf(pending.values()),"note","Massimo due pagine; usa MCP community per approfondire. Nessuna risposta inviata.");
+        return Map.of("scanned",scanned,"pendingCandidates",pending.size(),"complete",complete,
+                "items",List.copyOf(pending.values()),"note","Finestre distinte per commenti recenti e arretrati, fino a 100 letture.");
     }
 
     private void capture(Map<String,Object> evidence,String name,Supplier<?> load) {
