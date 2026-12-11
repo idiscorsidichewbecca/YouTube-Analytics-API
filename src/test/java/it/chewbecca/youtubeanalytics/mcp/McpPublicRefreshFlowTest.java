@@ -25,6 +25,7 @@ import org.springframework.security.oauth2.server.authorization.OAuth2Authorizat
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -42,6 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringJUnitWebConfig({ChewbeccaMcpOAuthConfig.class, McpPublicRefreshFlowTest.WebTestConfig.class})
+@TestPropertySource(properties = "app.mcp.enabled=true")
 class McpPublicRefreshFlowTest {
     private static final String ISSUER = "https://example.test";
     private static final String REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect";
@@ -62,7 +64,6 @@ class McpPublicRefreshFlowTest {
         var keys = KeyPairGenerator.getInstance("RSA");
         keys.initialize(3072);
         var key = Base64.getEncoder().encodeToString(keys.generateKeyPair().getPrivate().getEncoded());
-        registry.add("app.mcp.enabled", () -> "true");
         registry.add("app.mcp.public-url", () -> ISSUER);
         registry.add("app.mcp.redirect-uri", () -> REDIRECT);
         registry.add("app.mcp.signing-private-key-pkcs8-b64", () -> key);
@@ -103,9 +104,9 @@ class McpPublicRefreshFlowTest {
         var challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
                 MessageDigest.getInstance("SHA-256").digest(VERIFIER.getBytes(StandardCharsets.US_ASCII)));
         var authorize = mvc.perform(get("/oauth2/authorize").with(user("owner"))
-                .param("response_type", "code").param("client_id", CLIENT).param("redirect_uri", REDIRECT)
-                .param("scope", "shorts:read").param("state", "test-state")
-                .param("code_challenge", challenge).param("code_challenge_method", "S256"))
+                .queryParam("response_type", "code").queryParam("client_id", CLIENT).queryParam("redirect_uri", REDIRECT)
+                .queryParam("scope", "shorts:read").queryParam("state", "test-state")
+                .queryParam("code_challenge", challenge).queryParam("code_challenge_method", "S256"))
                 .andExpect(status().is3xxRedirection()).andReturn().getResponse().getRedirectedUrl();
         var code = UriComponentsBuilder.fromUriString(authorize).build().getQueryParams().getFirst("code");
         assertThat(code).isNotBlank();
