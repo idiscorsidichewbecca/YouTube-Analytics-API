@@ -474,6 +474,30 @@ public class GrowthHubStore {
                 GrowthHubCoordinator.followingSlot(thumbnail,config.thumbnailExpiryDay(),config.thumbnailExpiryTime()));
         return rows.stream().findFirst();
     }
+    /** Fill missing calendar fields only; never move an existing deadline or task. */
+    void repairOpenWeekCalendar(LocalDate key) {
+        var config=schedule();
+        var time=now();
+        tx.executeWithoutResult(t -> {
+            var weeks=db.query("""
+                    select * from gh_week where week_start=? and status in ('READY','PARTIAL')
+                    and execute_at>? and expires_at>? and
+                    (editorial_expiry_at is null or thumbnail_execute_at is null or thumbnail_expiry_at is null)
+                    for update
+                    """,GrowthHubStore::week,key,time,time);
+            for(var w:weeks) {
+                var thumbnail=w.thumbnailExecuteAt()!=null?w.thumbnailExecuteAt():
+                        GrowthHubCoordinator.followingSlot(w.executeAt(),config.thumbnailDay(),config.thumbnailTime());
+                db.update("""
+                        update gh_week set editorial_expiry_at=coalesce(editorial_expiry_at,?),
+                        thumbnail_execute_at=coalesce(thumbnail_execute_at,?),
+                        thumbnail_expiry_at=coalesce(thumbnail_expiry_at,?) where id=?
+                        """,GrowthHubCoordinator.followingSlot(w.executeAt(),config.editorialExpiryDay(),config.editorialExpiryTime()),
+                        thumbnail,GrowthHubCoordinator.followingSlot(thumbnail,config.thumbnailExpiryDay(),config.thumbnailExpiryTime()),w.id());
+            }
+        });
+    }
+
     public Week week(String id) {
         return one(db.query("select * from gh_week where id=? and expires_at>?",GrowthHubStore::week,id,now()),"Settimana non disponibile");
     }
