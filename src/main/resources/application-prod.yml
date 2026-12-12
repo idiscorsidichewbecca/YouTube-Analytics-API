@@ -4,6 +4,19 @@ spring:
     username: ${DATABASE_USERNAME:chewbecca}
     password: ${DATABASE_PASSWORD:chewbecca}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 3
+      minimum-idle: 0
+      idle-timeout: 60000
+      connection-timeout: 8000
+  cache:
+    caffeine:
+      spec: maximumSize=100,expireAfterWrite=5m
+server:
+  tomcat:
+    threads:
+      max: 20
+      min-spare: 2
 app:
   security:
     fail-on-default-secrets: true
