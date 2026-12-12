@@ -41,6 +41,10 @@ public class GrowthHubAdminController {
     public ResponseEntity<?> test(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String job) {
         mutate(auth,header);return response(coordinator.requestTest(job));
     }
+    @PostMapping("/automation/tests/{runId}/cancel")
+    public ResponseEntity<?> cancelTest(Authentication auth,@RequestHeader("X-Growth-Admin") String header,@PathVariable String runId) {
+        mutate(auth,header);return response(coordinator.cancelTest(runId));
+    }
     @GetMapping("/members")
     public ResponseEntity<?> members(Authentication auth) { admin(auth);return response(store.members()); }
     @GetMapping("/members/{id}/overview")
