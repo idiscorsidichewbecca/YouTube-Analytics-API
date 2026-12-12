@@ -31,7 +31,13 @@ public final class ThumbnailImages {
                 if (width <= height || width < 640 || (long) width * height > 24_000_000) {
                     throw new IllegalArgumentException("Serve un'immagine orizzontale larga almeno 640 pixel");
                 }
-                return fit(reader.read(0), 1280, 720);
+                // Decode near the target size instead of allocating the full source raster.
+                int factor=Math.max(1,Math.min(width/1280,height/720));
+                var param=reader.getDefaultReadParam();
+                param.setSourceSubsampling(factor,factor,0,0);
+                var decoded=reader.read(0,param);
+                try { return fit(decoded,1280,720); }
+                finally { decoded.flush(); }
             } finally {
                 reader.dispose();
             }
@@ -51,13 +57,16 @@ public final class ThumbnailImages {
                 params.setCompressionQuality(quality);
                 writer.write(null,new javax.imageio.IIOImage(image,null,null),params);
                 stream.flush();
-                if(out.size()<=400000)return out.toByteArray();
+                if(out.size()<=400000){image.flush();return out.toByteArray();}
             }finally{writer.dispose();}
         }
+        image.flush();
         throw new IllegalArgumentException("Copertina oltre 400 KB dopo compressione");
     }
     public static byte[] preview(byte[] jpeg) throws IOException {
-        return fit(ImageIO.read(new ByteArrayInputStream(jpeg)), 480, 270);
+        var decoded=ImageIO.read(new ByteArrayInputStream(jpeg));
+        if(decoded==null)throw new IllegalArgumentException("JPEG non valido");
+        try{return fit(decoded,480,270);}finally{decoded.flush();}
     }
 
     private static byte[] fit(BufferedImage original, int width, int height) throws IOException {
@@ -78,6 +87,6 @@ public final class ThumbnailImages {
         try (var out = new ByteArrayOutputStream()) {
             ImageIO.write(target, "jpg", out);
             return out.toByteArray();
-        }
+        } finally { target.flush(); }
     }
 }
