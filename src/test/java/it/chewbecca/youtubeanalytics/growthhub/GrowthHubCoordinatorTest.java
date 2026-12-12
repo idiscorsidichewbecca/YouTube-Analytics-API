@@ -44,6 +44,11 @@ class GrowthHubCoordinatorTest {
             hub.finishTest(run.id(),"RESULTS",true,"0 risultati");
             assertThat(hub.testStatus().steps()).noneMatch(s->java.util.Set.of("QUEUED","WAITING_RUNNER","RUNNING").contains(s.state()));
             org.mockito.Mockito.verify(store).repairOpenWeekCalendar(key);
+            var second=hub.requestTest("THUMBNAILS");
+            for(int i=0;i<200&&!"WAITING_RUNNER".equals(hub.testStatus().steps().get(1).state());i++)Thread.sleep(10);
+            assertThatThrownBy(()->hub.cancelTest(run.id())).hasMessageContaining("Test non corrente");
+            assertThat(hub.cancelTest(second.id()).steps().get(1).state()).isEqualTo("CANCELLED");
+            assertThat(hub.claimTest("THUMBNAILS")).containsEntry("claimed",false);
         } finally {hub.stop();}
     }
 
