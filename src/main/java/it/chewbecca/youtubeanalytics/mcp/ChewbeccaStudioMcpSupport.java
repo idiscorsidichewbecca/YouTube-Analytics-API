@@ -78,7 +78,7 @@ final class ChewbeccaStudioMcpSupport {
                     case org.springframework.web.server.ResponseStatusException status -> {
                         // Only the explicit test lifecycle messages are exposed; other reasons may include provider details.
                         String reason=status.getReason();
-                        if(name.startsWith("chewbecca_hub_test_")&&reason!=null&&(
+                        if((name.startsWith("chewbecca_hub_test_")||name.equals("chewbecca_hub_stage_thumbnail"))&&reason!=null&&(
                                 reason.startsWith("MEMORY_PRESSURE:")||reason.startsWith("SCHEDULING_DISABLED:")||
                                 List.of("Test non corrente","Step non in esecuzione","Esito richiesto (max 500 caratteri)").contains(reason)))
                             yield status.getStatusCode().value()+": "+reason;
