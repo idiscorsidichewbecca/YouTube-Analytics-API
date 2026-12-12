@@ -51,6 +51,10 @@ public class GrowthHubLoginController {
     public ResponseEntity<?> test(@RequestHeader(value="X-Growth-Token",required=false) String token,@PathVariable String job) {
         store.requireHubAdmin(token);return response(coordinator.requestTest(job));
     }
+    @PostMapping("/admin/automation/tests/{runId}/cancel")
+    public ResponseEntity<?> cancelTest(@RequestHeader(value="X-Growth-Token",required=false) String token,@PathVariable String runId) {
+        store.requireHubAdmin(token);return response(coordinator.cancelTest(runId));
+    }
     @GetMapping("/admin/members")
     public ResponseEntity<?> members(@RequestHeader(value="X-Growth-Token",required=false) String token) {
         store.requireHubAdmin(token);return response(store.members());
