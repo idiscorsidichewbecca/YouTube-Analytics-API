@@ -19,7 +19,7 @@ COPY build-tools/GenerateHubIcons.java ./build-tools/GenerateHubIcons.java
 RUN java -Djava.awt.headless=true build-tools/GenerateHubIcons.java src/main/resources/instagram/quiz-template.png src/main/resources/static/hub
 
 # Gate deploys on the persistent caption cache and client regression tests.
-RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubApiBudgetTest,GrowthHubCoordinatorTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest,ThumbnailStyleReferencesTest,ThumbnailAdviceTest
+RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubApiBudgetTest,GrowthHubCoordinatorTest,GrowthHubMemoryGuardTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest,ThumbnailStyleReferencesTest,ThumbnailAdviceTest
 
 
 FROM eclipse-temurin:21-jre-jammy
@@ -34,4 +34,4 @@ COPY --from=build /app/target/*.jar app.jar
 
 EXPOSE 10000
 
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=40.0", "-XX:InitialRAMPercentage=10.0", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+ENTRYPOINT ["java", "-Xms32m", "-Xmx160m", "-Xss512k", "-XX:+UseSerialGC", "-Djava.awt.headless=true", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
