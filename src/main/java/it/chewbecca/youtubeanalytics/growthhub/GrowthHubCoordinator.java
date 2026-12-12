@@ -80,11 +80,26 @@ public class GrowthHubCoordinator {
         expireTestLease();
         return new TestRun(testId,testWeek,List.copyOf(testSteps),testCreated);
     }
+    public synchronized TestRun cancelTest(String runId) {
+        expireTestLease();
+        if(!Objects.equals(testId,runId)||!testActive())
+            throw new ResponseStatusException(CONFLICT,"Test non corrente");
+        // Never interrupt a running report or a leased runner: its side effects may be uncertain.
+        if(testSteps.stream().anyMatch(s->"RUNNING".equals(s.state()))||
+                (testSteps.size()>0&&"QUEUED".equals(testSteps.getFirst().state())))
+            throw new ResponseStatusException(CONFLICT,"Test in esecuzione: attendi la conclusione");
+        for(int i=0;i<testSteps.size();i++) {
+            if(Set.of("QUEUED","WAITING_RUNNER").contains(testSteps.get(i).state()))
+                setTestStep(i,"CANCELLED","Annullato dall'amministratore");
+        }
+        return testStatus();
+    }
     public synchronized TestRun requestTest(String job) {
         expireTestLease();
         if(testActive())throw new ResponseStatusException(CONFLICT,"Test già in corso");
         if(!"ALL".equals(job)&&!TEST_JOBS.contains(job))throw new ResponseStatusException(BAD_REQUEST,"Automazione sconosciuta");
-        if(!store.schedulingAllowed()||!memory.available())throw new ResponseStatusException(CONFLICT,"Schedulazioni bloccate o memoria insufficiente");
+        if(!store.schedulingAllowed())throw new ResponseStatusException(CONFLICT,"SCHEDULING_DISABLED: schedulazioni bloccate");
+        if(!memory.lightAvailable())throw new ResponseStatusException(CONFLICT,"MEMORY_PRESSURE: memoria insufficiente per accodare il test");
         testId=UUID.randomUUID().toString();testWeek=null;testCreated=clock.instant();testSteps.clear();
         // Every external job requires an open week; report preparation is the prerequisite.
         var jobs="ALL".equals(job)?TEST_JOBS:"REPORT".equals(job)?List.of(job):List.of("REPORT",job);
@@ -96,7 +111,7 @@ public class GrowthHubCoordinator {
         var old=testSteps.get(index);var now=clock.instant();
         testSteps.set(index,new TestStep(old.job(),state,detail,
                 "RUNNING".equals(state)?now:old.startedAt(),
-                Set.of("SUCCEEDED","FAILED","BLOCKED","REUSED","EXPIRED").contains(state)?now:null));
+                Set.of("SUCCEEDED","FAILED","BLOCKED","REUSED","EXPIRED","CANCELLED").contains(state)?now:null));
     }
     private void prepareTest() {
         synchronized(this) {setTestStep(0,"RUNNING","Verifica settimana e report");}
@@ -106,6 +121,7 @@ public class GrowthHubCoordinator {
             var open=store.openDiscoveryWeek(key);
             boolean reused=open.isPresent();
             if(open.isEmpty()) {
+                if(!memory.available())throw new IllegalStateException("MEMORY_PRESSURE: risorse insufficienti per generare il report");
                 var s=store.schedule();
                 if(!clock.instant().isBefore(executionAt(key,s).toInstant()))
                     throw new IllegalStateException("Finestra settimanale chiusa");
@@ -122,7 +138,7 @@ public class GrowthHubCoordinator {
             }
         } catch(RuntimeException e) {
             synchronized(this) {
-                setTestStep(0,"FAILED","Report o settimana non disponibile: "+e.getClass().getSimpleName());
+                setTestStep(0,"FAILED",e instanceof IllegalStateException&&e.getMessage()!=null&&e.getMessage().startsWith("MEMORY_PRESSURE:")?e.getMessage():"Report o settimana non disponibile: "+e.getClass().getSimpleName());
                 for(int i=1;i<testSteps.size();i++)setTestStep(i,"BLOCKED","Prerequisito settimana/report non disponibile");
             }
         }
@@ -145,10 +161,13 @@ public class GrowthHubCoordinator {
     }
     public synchronized Map<String,Object> claimTest(String job) {
         expireTestLease();
-        if(!store.schedulingAllowed()||!memory.available())throw new ResponseStatusException(CONFLICT,"Schedulazioni bloccate o memoria insufficiente");
         for(int i=1;i<testSteps.size();i++) {
             var step=testSteps.get(i);
             if(!step.job().equals(job)||!"WAITING_RUNNER".equals(step.state()))continue;
+            if(!store.schedulingAllowed())throw new ResponseStatusException(CONFLICT,"SCHEDULING_DISABLED: schedulazioni bloccate");
+            // Thumbnail decoding needs more headroom than editorial API reads.
+            if(!("THUMBNAILS".equals(job)?memory.available():memory.lightAvailable()))
+                throw new ResponseStatusException(CONFLICT,"MEMORY_PRESSURE: risorse insufficienti per "+job);
             var week=store.week(testWeek);
             if(!List.of("READY","PARTIAL").contains(week.status())||!clock.instant().isBefore(week.executeAt().toInstant())) {
                 setTestStep(i,"BLOCKED","Settimana non più aperta");advanceTest();return Map.of("claimed",false);
@@ -180,11 +199,14 @@ public class GrowthHubCoordinator {
     public Map<String,Object> status() {
         var schedule = store.schedule();
         var health = store.automationHealth();
-        return Map.of("schedule",schedule,"timezone","Europe/Rome","weeks",store.weeks(),
-                "dryRun",dryRun,"workerCount",1,"chunkSize",5,
-                "automationHealth", health, "apiBudget", budget.snapshot(),
-                "schedulingAllowed", schedule.enabled() && health.stream().noneMatch(job -> job.blockedAt() != null),
-                "note","Editoriale: "+DayOfWeek.of(schedule.executionDay())+" "+schedule.executionTime()+", scadenza "+DayOfWeek.of(schedule.editorialExpiryDay())+" "+schedule.editorialExpiryTime()+". Copertine: "+DayOfWeek.of(schedule.thumbnailDay())+" "+schedule.thumbnailTime()+", scadenza "+DayOfWeek.of(schedule.thumbnailExpiryDay())+" "+schedule.thumbnailExpiryTime()+" (Europe/Rome).");
+        var result=new LinkedHashMap<String,Object>();
+        result.put("schedule",schedule);result.put("timezone","Europe/Rome");result.put("weeks",store.weeks());
+        result.put("dryRun",dryRun);result.put("workerCount",1);result.put("chunkSize",5);
+        result.put("automationHealth",health);result.put("apiBudget",budget.snapshot());result.put("memory",memory.snapshot());
+        result.put("testRun",testStatus());
+        result.put("schedulingAllowed",schedule.enabled()&&health.stream().noneMatch(job->job.blockedAt()!=null));
+        result.put("note","Editoriale: "+DayOfWeek.of(schedule.executionDay())+" "+schedule.executionTime()+", scadenza "+DayOfWeek.of(schedule.editorialExpiryDay())+" "+schedule.editorialExpiryTime()+". Copertine: "+DayOfWeek.of(schedule.thumbnailDay())+" "+schedule.thumbnailTime()+", scadenza "+DayOfWeek.of(schedule.thumbnailExpiryDay())+" "+schedule.thumbnailExpiryTime()+" (Europe/Rome).");
+        return result;
     }
 
     static LocalDate weekKey(LocalDate date) { return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); }
@@ -376,6 +398,10 @@ public class GrowthHubCoordinator {
                 action.equals("TITLE")?"Aggiorna il titolo":"Aggiorna la descrizione",reason,
                 draft.previous(),proposed,draft.id(),draft.revision(),choice);
         return store.stage(w,member,input,publishAt==null?null:Map.of("publishBefore",publishAt.toString()));
+    }
+
+    public void requireThumbnailCapacity() {
+        if(!memory.available())throw new ResponseStatusException(CONFLICT,"MEMORY_PRESSURE: risorse insufficienti per elaborare copertine");
     }
 
     public Task stageThumbnail(String weekId,String videoId,String reason,Map<String,byte[]> images) {

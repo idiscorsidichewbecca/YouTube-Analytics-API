@@ -10,7 +10,8 @@ import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
-import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
+import java.io.InputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
@@ -120,13 +121,38 @@ public class YouTubeReportingClient {
                         throw new GoogleApiException(response.getStatusCode().value(), "YouTube Reporting CSV", "");
                     }
                     try (var input = response.getBody()) {
-                        byte[] bytes = input.readNBytes(MAX_CSV_BYTES + 1);
-                        if (bytes.length > MAX_CSV_BYTES) throw new IOException("Dimensione CSV eccessiva");
-                        return decoder.decode(new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
+                        var bounded=new BoundedCsvInput(input,MAX_CSV_BYTES);
+                        return decoder.decode(new InputStreamReader(bounded,StandardCharsets.UTF_8));
                     } catch (IOException error) {
                         throw new UncheckedIOException(error);
                     }
                 });
+    }
+
+    /** Enforce the previous byte cap without retaining a full report in heap. */
+    static final class BoundedCsvInput extends FilterInputStream {
+        private long remaining;
+        BoundedCsvInput(InputStream input,long limit) { super(input);remaining=limit; }
+        @Override public int read() throws IOException {
+            int value=in.read();
+            if(value<0)return -1;
+            if(remaining==0)throw new IOException("Dimensione CSV eccessiva");
+            remaining--;return value;
+        }
+        @Override public int read(byte[] b,int off,int len) throws IOException {
+            java.util.Objects.checkFromIndexSize(off,len,b.length);
+            if(len==0)return 0;
+            int n=in.read(b,off,(int)Math.min(len,remaining+1));
+            if(n<0)return -1;
+            if(n>remaining)throw new IOException("Dimensione CSV eccessiva");
+            remaining-=n;return n;
+        }
+        @Override public long skip(long n) throws IOException {
+            if(n<=0)return 0;
+            long skipped=super.skip(Math.min(n,remaining));remaining-=skipped;return skipped;
+        }
+        @Override public boolean markSupported(){return false;}
+        @Override public synchronized void reset() throws IOException {throw new IOException("mark/reset non supportato");}
     }
 
     private List<JsonNode> all(String path, String key) {

@@ -12,6 +12,7 @@ class GrowthHubCoordinatorTest {
         var memory=org.mockito.Mockito.mock(GrowthHubMemoryGuard.class);
         org.mockito.Mockito.when(store.schedulingAllowed()).thenReturn(true);
         org.mockito.Mockito.when(memory.available()).thenReturn(true);
+        org.mockito.Mockito.when(memory.lightAvailable()).thenReturn(true);
         var key=LocalDate.of(2026,12,7);
         var week=new GrowthHubStore.Week("week",key,OffsetDateTime.parse("2026-12-07T09:10+01:00"),
                 OffsetDateTime.parse("2026-12-13T19:00+01:00"),"PARTIAL","channel",
@@ -24,7 +25,10 @@ class GrowthHubCoordinatorTest {
             var run=hub.requestTest("ALL");
             for(int i=0;i<200&&!"WAITING_RUNNER".equals(hub.testStatus().steps().get(1).state());i++)Thread.sleep(10);
             assertThat(hub.testStatus().steps().getFirst().state()).isEqualTo("REUSED");
+            org.mockito.Mockito.when(memory.lightAvailable()).thenReturn(false);
             assertThat(hub.claimTest("THUMBNAILS")).containsEntry("claimed",false);
+            assertThatThrownBy(()->hub.claimTest("RECENT")).hasMessageContaining("MEMORY_PRESSURE");
+            org.mockito.Mockito.when(memory.lightAvailable()).thenReturn(true);
             assertThat(hub.claimTest("RECENT")).containsEntry("claimed",true);
             assertThat(hub.claimTest("RECENT")).containsEntry("claimed",false);
             assertThat(hub.claimTest("MID")).containsEntry("claimed",false);
@@ -40,6 +44,11 @@ class GrowthHubCoordinatorTest {
             hub.finishTest(run.id(),"RESULTS",true,"0 risultati");
             assertThat(hub.testStatus().steps()).noneMatch(s->java.util.Set.of("QUEUED","WAITING_RUNNER","RUNNING").contains(s.state()));
             org.mockito.Mockito.verify(store).repairOpenWeekCalendar(key);
+            var second=hub.requestTest("THUMBNAILS");
+            for(int i=0;i<200&&!"WAITING_RUNNER".equals(hub.testStatus().steps().get(1).state());i++)Thread.sleep(10);
+            assertThatThrownBy(()->hub.cancelTest(run.id())).hasMessageContaining("Test non corrente");
+            assertThat(hub.cancelTest(second.id()).steps().get(1).state()).isEqualTo("CANCELLED");
+            assertThat(hub.claimTest("THUMBNAILS")).containsEntry("claimed",false);
         } finally {hub.stop();}
     }
 

@@ -139,6 +139,7 @@ public class ChewbeccaGrowthHubMcpTools {
                 La scelta appartiene esclusivamente a Filippo autenticato. Non inventare file o conferme.
                 """,Map.of("week_id",text(),"video_id",text(),"reason",text(),"option_a",FILE_REF,"option_b",FILE_REF,"option_c",FILE_REF),
                 List.of("week_id","video_id","reason"),APPROVAL,true,args->{
+                    hub.requireThumbnailCapacity();
                     var images=new LinkedHashMap<String,byte[]>();
                     for(int i=0;i<FILE_KEYS.size();i++) {
                         String key=FILE_KEYS.get(i);

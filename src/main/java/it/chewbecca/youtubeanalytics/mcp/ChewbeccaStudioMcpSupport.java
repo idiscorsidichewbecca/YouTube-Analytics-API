@@ -75,12 +75,21 @@ final class ChewbeccaStudioMcpSupport {
                     case GoogleApiException google -> google.getMessage();
                     case YoutubeNotConnectedException ignored -> "Collega Google da /admin/youtube/connect.";
                     case OpenAiFileDownloadService.AttachmentDownloadException fileError -> fileError.getMessage();
+                    case org.springframework.web.server.ResponseStatusException status -> {
+                        // Only the explicit test lifecycle messages are exposed; other reasons may include provider details.
+                        String reason=status.getReason();
+                        if((name.startsWith("chewbecca_hub_test_")||name.equals("chewbecca_hub_stage_thumbnail"))&&reason!=null&&(
+                                reason.startsWith("MEMORY_PRESSURE:")||reason.startsWith("SCHEDULING_DISABLED:")||
+                                List.of("Test non corrente","Step non in esecuzione","Esito richiesto (max 500 caratteri)").contains(reason)))
+                            yield status.getStatusCode().value()+": "+reason;
+                        yield "Operazione non completata (HTTP "+status.getStatusCode().value()+"). Controlla lo stato prima di riprovare.";
+                    }
                     case IllegalArgumentException invalid -> invalid.getMessage();
                     case IllegalStateException invalid -> invalid.getMessage();
                     default -> "Operazione non completata. Controlla lo stato prima di riprovare.";
                 };
                 LoggerFactory.getLogger(ChewbeccaStudioMcpSupport.class).warn("studio_mcp tool={} exception={}",
-                        name, error.getClass().getSimpleName());
+                        name, error.getClass().getSimpleName()+(error instanceof org.springframework.web.server.ResponseStatusException status ? " status="+status.getStatusCode().value() : ""));
                 return new McpSchema.CallToolResult(List.of(new McpSchema.TextContent(message)), true);
             }
         });
