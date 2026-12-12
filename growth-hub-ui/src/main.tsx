@@ -17,7 +17,9 @@ type AutomationHealth = {
  blockedAt:string|null;
 };
 type BudgetBucket = {bucket:'DATA'|'ANALYTICS'|'REPORTING'|'SEARCH'|'UPLOAD'|'META';used:number;limit:number;standardLimit:number};
+type ResourceHealth = {source:string;usedBytes:number;limitBytes:number;ratio:number;heapUsedBytes:number;heapCommittedBytes:number;heapMaxBytes:number;nonHeapUsedBytes:number;threads:number;gcCollections:number;gcMillis:number;heavyAllowed:boolean;lightAllowed:boolean};
 type Status = {
+ memory?:ResourceHealth;
  schedule:Schedule;
  dryRun:boolean;
  schedulingAllowed:boolean;
@@ -68,6 +70,12 @@ async function api<T>(url:string,session:Session,method='GET',body?:unknown):Pro
  if(body!==undefined)headers['Content-Type']='application/json';
  const response=await fetch(url,{method,headers,cache:'no-store',credentials:'omit',body:body===undefined?undefined:JSON.stringify(body)});
  if(!response.ok){
+  if(url.includes('/automation/tests')&&response.status===409){
+   const problem=await response.json().catch(()=>null);
+   const detail=problem?.message||problem?.detail||problem?.error;
+   if(typeof detail==='string'&&detail.length<250)throw Error(detail);
+   throw Error('Test non disponibile: verifica memoria, schedulazioni e stato della richiesta.');
+  }
   if(response.status===401||response.status===403)throw Error(url.endsWith('/session/first-access')?'Invito non valido, scaduto o già utilizzato. Chiedi un nuovo invito all’amministratore.':'Accesso non valido o autorizzazione mancante.');
   if(response.status===400)throw Error('Controlla i dati inseriti. La password iniziale deve avere almeno 12 caratteri, quella nuova almeno 14.');
   if(response.status===409)throw Error('La proposta è cambiata, scaduta o ha raggiunto il limite. Aggiorna la schermata.');
@@ -80,13 +88,15 @@ async function api<T>(url:string,session:Session,method='GET',body?:unknown):Pro
 type AdminTestStep={job:string;state:string;detail:string;startedAt:string|null;finishedAt:string|null};
 type AdminTestRun={id:string|null;weekId:string|null;steps:AdminTestStep[];createdAt:string|null};
 const testJobs=[['REPORT','Report e verifica settimana'],['RECENT','Video ultimi 28 giorni'],['MID','Video da 28 giorni a 4 mesi'],['HISTORICAL','Rilancio storico'],['THUMBNAILS','Copertine Filippo'],['RESULTS','Risultati Growth Hub']] as const;
-const testStates:Record<string,string>={QUEUED:'In coda',WAITING_RUNNER:'In attesa di ChatGPT',RUNNING:'In esecuzione',REUSED:'Report riutilizzato',SUCCEEDED:'Completato',FAILED:'Fallito',BLOCKED:'Bloccato',EXPIRED:'Scaduto'};
+const testStates:Record<string,string>={QUEUED:'In coda',WAITING_RUNNER:'In attesa di ChatGPT',RUNNING:'In esecuzione',REUSED:'Report riutilizzato',SUCCEEDED:'Completato',FAILED:'Fallito',BLOCKED:'Bloccato',EXPIRED:'Scaduto',CANCELLED:'Annullato'};
 function AutomationTests({session,allowed}:{session:Session;allowed:boolean}){
  const [run,setRun]=useState<AdminTestRun|null>(null);
+ const [health,setHealth]=useState<ResourceHealth|null>(null);
  const [error,setError]=useState('');
  const [sending,setSending]=useState(false);
  const url=adminBase(session)+'/automation/tests';
  const active=!!run?.steps.some(s=>['QUEUED','WAITING_RUNNER','RUNNING'].includes(s.state));
+ const cancellable=!!run?.steps.some(s=>s.state==='WAITING_RUNNER')&&!run?.steps.some(s=>s.state==='RUNNING');
  useEffect(()=>{
   let alive=true;
   const refresh=async()=>{try{const next=await api<AdminTestRun>(url,session);if(alive)setRun(next)}catch(e){if(alive)setError(e instanceof Error?e.message:'Stato test non disponibile')}};
@@ -94,6 +104,20 @@ function AutomationTests({session,allowed}:{session:Session;allowed:boolean}){
   const interval=window.setInterval(()=>void refresh(),5000);
   return()=>{alive=false;window.clearInterval(interval)};
  },[url,session]);
+ useEffect(()=>{
+  let alive=true;
+  const refresh=async()=>{try{const next=await api<Status>(adminBase(session)+'/status',session);if(alive)setHealth(next.memory||null)}catch{if(alive)setHealth(null)}};
+  void refresh();
+  const interval=window.setInterval(()=>void refresh(),30000);
+  return()=>{alive=false;window.clearInterval(interval)};
+ },[session]);
+ async function cancel(){
+  if(!run?.id||!cancellable)return;
+  setSending(true);setError('');
+  try{setRun(await api<AdminTestRun>(url+'/'+run.id+'/cancel',session,'POST'))}
+  catch(e){setError(e instanceof Error?e.message:'Annullamento non riuscito')}
+  finally{setSending(false)}
+ }
  async function start(job:string){
   setSending(true);setError('');
   try{setRun(await api<AdminTestRun>(url+'/'+job,session,'POST'))}
@@ -102,10 +126,18 @@ function AutomationTests({session,allowed}:{session:Session;allowed:boolean}){
  }
  return <section className="panel"><div className="panel-heading"><Icon name="refresh"/><h3>Test automazioni</h3></div>
   <p className="muted">Esecuzione straordinaria senza modificare la pianificazione. Le proposte restano da approvare; gli step esterni attendono un runner ChatGPT connesso.</p>
+  {health&&<div className="schedule-group"><h4>Salute applicativa</h4>
+    <p>Memoria {health.source}: {(health.usedBytes/1048576).toFixed(0)} / {(health.limitBytes/1048576).toFixed(0)} MiB ({(health.ratio*100).toFixed(1)}%)</p>
+    <progress max={1} value={Math.min(1,health.ratio)} style={{width:'100%'}}/>
+    <p className="muted">Heap {(health.heapUsedBytes/1048576).toFixed(0)} / {(health.heapMaxBytes/1048576).toFixed(0)} MiB · Heap committed {(health.heapCommittedBytes/1048576).toFixed(0)} MiB · Non-heap {(health.nonHeapUsedBytes/1048576).toFixed(0)} MiB</p>
+    <p className="muted">{health.threads} thread · GC: {health.gcCollections} raccolte, {(health.gcMillis/1000).toFixed(1)} s totali</p>
+    <p>Attività leggere: {health.lightAllowed?'disponibili':'bloccate'} · Attività pesanti: {health.heavyAllowed?'disponibili':'bloccate'}</p>
+  </div>}
   {error&&<div role="alert" className="notice">{error}</div>}
   {run?.id&&<p className="muted">Ultima richiesta: {formatDate(run.createdAt)}</p>}
-  {testJobs.map(([job,label])=>{const step=run?.steps.find(s=>s.job===job);return <div key={job} className="member-row"><div className="member-info"><strong>{label}</strong><small>{step?testStates[step.state]||step.state:'Non richiesto'}{step?.finishedAt?' · '+formatDate(step.finishedAt):''}</small>{step?.detail&&<small>{step.detail}</small>}</div><div className="member-actions"><button type="button" disabled={!run||!allowed||active||sending} onClick={()=>void start(job)}>Esegui test</button></div></div>})}
-  <button type="button" className="primary full" disabled={!run||!allowed||active||sending} onClick={()=>void start('ALL')}>Esegui test completo</button>
+  {testJobs.map(([job,label])=>{const step=run?.steps.find(s=>s.job===job);return <div key={job} className="member-row"><div className="member-info"><strong>{label}</strong><small>{step?testStates[step.state]||step.state:'Non richiesto'}{step?.finishedAt?' · '+formatDate(step.finishedAt):''}</small>{step?.detail&&<small>{step.detail}</small>}</div><div className="member-actions"><button type="button" disabled={!run||!allowed||active||sending||health?.lightAllowed===false} onClick={()=>void start(job)}>Esegui test</button></div></div>})}
+  <button type="button" className="primary full" disabled={!run||!allowed||active||sending||health?.lightAllowed===false} onClick={()=>void start('ALL')}>Esegui test completo</button>
+  {cancellable&&<button type="button" className="full" disabled={sending} onClick={()=>void cancel()}>Annulla test in attesa</button>}
  </section>
 }
 function validateChosenPassword(password:string,confirmation:string){
