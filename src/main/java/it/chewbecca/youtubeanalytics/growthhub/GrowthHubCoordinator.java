@@ -84,7 +84,8 @@ public class GrowthHubCoordinator {
         expireTestLease();
         if(testActive())throw new ResponseStatusException(CONFLICT,"Test già in corso");
         if(!"ALL".equals(job)&&!TEST_JOBS.contains(job))throw new ResponseStatusException(BAD_REQUEST,"Automazione sconosciuta");
-        if(!store.schedulingAllowed()||!memory.available())throw new ResponseStatusException(CONFLICT,"Schedulazioni bloccate o memoria insufficiente");
+        if(!store.schedulingAllowed())throw new ResponseStatusException(CONFLICT,"SCHEDULING_DISABLED: schedulazioni bloccate");
+        if(!memory.lightAvailable())throw new ResponseStatusException(CONFLICT,"MEMORY_PRESSURE: memoria insufficiente per accodare il test");
         testId=UUID.randomUUID().toString();testWeek=null;testCreated=clock.instant();testSteps.clear();
         // Every external job requires an open week; report preparation is the prerequisite.
         var jobs="ALL".equals(job)?TEST_JOBS:"REPORT".equals(job)?List.of(job):List.of("REPORT",job);
@@ -106,6 +107,7 @@ public class GrowthHubCoordinator {
             var open=store.openDiscoveryWeek(key);
             boolean reused=open.isPresent();
             if(open.isEmpty()) {
+                if(!memory.available())throw new IllegalStateException("MEMORY_PRESSURE: risorse insufficienti per generare il report");
                 var s=store.schedule();
                 if(!clock.instant().isBefore(executionAt(key,s).toInstant()))
                     throw new IllegalStateException("Finestra settimanale chiusa");
@@ -145,10 +147,13 @@ public class GrowthHubCoordinator {
     }
     public synchronized Map<String,Object> claimTest(String job) {
         expireTestLease();
-        if(!store.schedulingAllowed()||!memory.available())throw new ResponseStatusException(CONFLICT,"Schedulazioni bloccate o memoria insufficiente");
         for(int i=1;i<testSteps.size();i++) {
             var step=testSteps.get(i);
             if(!step.job().equals(job)||!"WAITING_RUNNER".equals(step.state()))continue;
+            if(!store.schedulingAllowed())throw new ResponseStatusException(CONFLICT,"SCHEDULING_DISABLED: schedulazioni bloccate");
+            // Thumbnail decoding needs more headroom than editorial API reads.
+            if(!("THUMBNAILS".equals(job)?memory.available():memory.lightAvailable()))
+                throw new ResponseStatusException(CONFLICT,"MEMORY_PRESSURE: risorse insufficienti per "+job);
             var week=store.week(testWeek);
             if(!List.of("READY","PARTIAL").contains(week.status())||!clock.instant().isBefore(week.executeAt().toInstant())) {
                 setTestStep(i,"BLOCKED","Settimana non più aperta");advanceTest();return Map.of("claimed",false);
@@ -180,11 +185,14 @@ public class GrowthHubCoordinator {
     public Map<String,Object> status() {
         var schedule = store.schedule();
         var health = store.automationHealth();
-        return Map.of("schedule",schedule,"timezone","Europe/Rome","weeks",store.weeks(),
-                "dryRun",dryRun,"workerCount",1,"chunkSize",5,
-                "automationHealth", health, "apiBudget", budget.snapshot(),
-                "schedulingAllowed", schedule.enabled() && health.stream().noneMatch(job -> job.blockedAt() != null),
-                "note","Editoriale: "+DayOfWeek.of(schedule.executionDay())+" "+schedule.executionTime()+", scadenza "+DayOfWeek.of(schedule.editorialExpiryDay())+" "+schedule.editorialExpiryTime()+". Copertine: "+DayOfWeek.of(schedule.thumbnailDay())+" "+schedule.thumbnailTime()+", scadenza "+DayOfWeek.of(schedule.thumbnailExpiryDay())+" "+schedule.thumbnailExpiryTime()+" (Europe/Rome).");
+        var result=new LinkedHashMap<String,Object>();
+        result.put("schedule",schedule);result.put("timezone","Europe/Rome");result.put("weeks",store.weeks());
+        result.put("dryRun",dryRun);result.put("workerCount",1);result.put("chunkSize",5);
+        result.put("automationHealth",health);result.put("apiBudget",budget.snapshot());result.put("memory",memory.snapshot());
+        result.put("testRun",testStatus());
+        result.put("schedulingAllowed",schedule.enabled()&&health.stream().noneMatch(job->job.blockedAt()!=null));
+        result.put("note","Editoriale: "+DayOfWeek.of(schedule.executionDay())+" "+schedule.executionTime()+", scadenza "+DayOfWeek.of(schedule.editorialExpiryDay())+" "+schedule.editorialExpiryTime()+". Copertine: "+DayOfWeek.of(schedule.thumbnailDay())+" "+schedule.thumbnailTime()+", scadenza "+DayOfWeek.of(schedule.thumbnailExpiryDay())+" "+schedule.thumbnailExpiryTime()+" (Europe/Rome).");
+        return result;
     }
 
     static LocalDate weekKey(LocalDate date) { return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); }
