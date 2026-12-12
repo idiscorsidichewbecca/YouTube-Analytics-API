@@ -138,7 +138,7 @@ public class GrowthHubCoordinator {
             }
         } catch(RuntimeException e) {
             synchronized(this) {
-                setTestStep(0,"FAILED","Report o settimana non disponibile: "+e.getClass().getSimpleName());
+                setTestStep(0,"FAILED",e instanceof IllegalStateException&&e.getMessage()!=null&&e.getMessage().startsWith("MEMORY_PRESSURE:")?e.getMessage():"Report o settimana non disponibile: "+e.getClass().getSimpleName());
                 for(int i=1;i<testSteps.size();i++)setTestStep(i,"BLOCKED","Prerequisito settimana/report non disponibile");
             }
         }
@@ -398,6 +398,10 @@ public class GrowthHubCoordinator {
                 action.equals("TITLE")?"Aggiorna il titolo":"Aggiorna la descrizione",reason,
                 draft.previous(),proposed,draft.id(),draft.revision(),choice);
         return store.stage(w,member,input,publishAt==null?null:Map.of("publishBefore",publishAt.toString()));
+    }
+
+    public void requireThumbnailCapacity() {
+        if(!memory.available())throw new ResponseStatusException(CONFLICT,"MEMORY_PRESSURE: risorse insufficienti per elaborare copertine");
     }
 
     public Task stageThumbnail(String weekId,String videoId,String reason,Map<String,byte[]> images) {
