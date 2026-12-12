@@ -80,6 +80,20 @@ public class GrowthHubCoordinator {
         expireTestLease();
         return new TestRun(testId,testWeek,List.copyOf(testSteps),testCreated);
     }
+    public synchronized TestRun cancelTest(String runId) {
+        expireTestLease();
+        if(!Objects.equals(testId,runId)||!testActive())
+            throw new ResponseStatusException(CONFLICT,"Test non corrente");
+        // Never interrupt a running report or a leased runner: its side effects may be uncertain.
+        if(testSteps.stream().anyMatch(s->"RUNNING".equals(s.state()))||
+                (testSteps.size()>0&&"QUEUED".equals(testSteps.getFirst().state())))
+            throw new ResponseStatusException(CONFLICT,"Test in esecuzione: attendi la conclusione");
+        for(int i=0;i<testSteps.size();i++) {
+            if(Set.of("QUEUED","WAITING_RUNNER").contains(testSteps.get(i).state()))
+                setTestStep(i,"CANCELLED","Annullato dall'amministratore");
+        }
+        return testStatus();
+    }
     public synchronized TestRun requestTest(String job) {
         expireTestLease();
         if(testActive())throw new ResponseStatusException(CONFLICT,"Test già in corso");
@@ -97,7 +111,7 @@ public class GrowthHubCoordinator {
         var old=testSteps.get(index);var now=clock.instant();
         testSteps.set(index,new TestStep(old.job(),state,detail,
                 "RUNNING".equals(state)?now:old.startedAt(),
-                Set.of("SUCCEEDED","FAILED","BLOCKED","REUSED","EXPIRED").contains(state)?now:null));
+                Set.of("SUCCEEDED","FAILED","BLOCKED","REUSED","EXPIRED","CANCELLED").contains(state)?now:null));
     }
     private void prepareTest() {
         synchronized(this) {setTestStep(0,"RUNNING","Verifica settimana e report");}
