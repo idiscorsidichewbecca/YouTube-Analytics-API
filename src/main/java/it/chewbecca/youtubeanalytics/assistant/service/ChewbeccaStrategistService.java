@@ -11,6 +11,7 @@ import it.chewbecca.youtubeanalytics.assistant.client.OpenAiResponsesClient;
 import it.chewbecca.youtubeanalytics.assistant.client.OpenAiResponsesClient.OpenAiApiException;
 import it.chewbecca.youtubeanalytics.assistant.config.AssistantProperties;
 import it.chewbecca.youtubeanalytics.assistant.conversation.TelegramConversationStore;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -20,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 @Service
+@Lazy
 public class ChewbeccaStrategistService {
 
     private final AssistantProperties properties;

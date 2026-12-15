@@ -12,22 +12,23 @@ public class YoutubeCatalogService {
 
     private final YouTubeDataClient dataClient;
     private final GoogleAccessTokenService accessTokenService;
+    private final YoutubeUploads uploads;
 
-    public YoutubeCatalogService(YouTubeDataClient dataClient, GoogleAccessTokenService accessTokenService) {
+    public YoutubeCatalogService(YouTubeDataClient dataClient, GoogleAccessTokenService accessTokenService,
+                                 YoutubeUploads uploads) {
+        this.uploads = uploads;
         this.dataClient = dataClient;
         this.accessTokenService = accessTokenService;
     }
 
-    @Cacheable("channelMetadata")
+    @Cacheable(cacheNames = "channelMetadata", sync = true)
     public YouTubeDataClient.ChannelMetadata channel() {
         String channelId = accessTokenService.requireCredential().getChannelId();
         return dataClient.getChannel(channelId);
     }
 
-    @Cacheable("videoCatalog")
     public List<YouTubeDataClient.VideoMetadata> videos() {
-        String uploadsPlaylistId = accessTokenService.requireCredential().getUploadsPlaylistId();
-        return dataClient.getAllUploadedVideos(uploadsPlaylistId);
+        return uploads.videos();
     }
 
     public YouTubeDataClient.VideoMetadata video(String videoId) {
