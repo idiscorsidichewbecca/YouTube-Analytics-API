@@ -19,7 +19,7 @@ COPY build-tools/GenerateHubIcons.java ./build-tools/GenerateHubIcons.java
 RUN java -Djava.awt.headless=true build-tools/GenerateHubIcons.java src/main/resources/instagram/quiz-template.png src/main/resources/static/hub
 
 # Gate deploys on the persistent caption cache and client regression tests.
-RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubApiBudgetTest,GrowthHubCoordinatorTest,GrowthHubMemoryGuardTest,YouTubeReportingClientStreamTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest,ThumbnailStyleReferencesTest,ThumbnailAdviceTest
+RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubApiBudgetTest,GrowthHubCoordinatorTest,GrowthHubMemoryGuardTest,YoutubeCatalogServiceTest,YouTubeReportingClientStreamTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest,ThumbnailStyleReferencesTest,ThumbnailAdviceTest
 
 
 FROM eclipse-temurin:21-jre-jammy
@@ -34,4 +34,9 @@ COPY --from=build /app/target/*.jar app.jar
 
 EXPOSE 10000
 
-ENTRYPOINT ["java", "-Xms32m", "-Xmx160m", "-Xss512k", "-XX:+UseSerialGC", "-Djava.awt.headless=true", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+# Small Render instance. Limit glibc arenas and return idle native pages.
+ENV MALLOC_ARENA_MAX=2
+# Favor startup and memory over peak JIT throughput. Keep heap headroom for media.
+ENTRYPOINT ["java", "-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=64m", \
+    "-XX:MinHeapFreeRatio=20", "-XX:MaxHeapFreeRatio=35", "-XX:-ShrinkHeapInSteps", \
+    "-XX:TrimNativeHeapInterval=60000", "-Xms32m", "-Xmx160m", "-Xss512k", "-XX:+UseSerialGC", "-Djava.awt.headless=true", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]

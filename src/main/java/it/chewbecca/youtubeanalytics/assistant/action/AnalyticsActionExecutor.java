@@ -10,6 +10,7 @@ import it.chewbecca.youtubeanalytics.assistant.config.AssistantProperties;
 import it.chewbecca.youtubeanalytics.config.AppSecurityProperties;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
@@ -20,6 +21,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.net.URI;
 
 @Component
+@Lazy
 public class AnalyticsActionExecutor {
 
     private static final int MAX_TOOL_OUTPUT_CHARACTERS = 120_000;
