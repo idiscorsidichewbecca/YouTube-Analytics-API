@@ -112,6 +112,7 @@ public class YouTubeThumbnailClient {
                 excerpt.text(), excerpt.truncated());
     }
 
+    @org.springframework.cache.annotation.CacheEvict(cacheNames = {"channelMetadata", "videoCatalog", "thumbnailAudit", "recentPerformance", "historicPerformance", "shortPublishingRecommendation"}, allEntries = true)
     public void setThumbnail(String videoId, byte[] jpeg) {
         tokens.requireUploadScope();
         String token = tokens.getValidAccessToken();

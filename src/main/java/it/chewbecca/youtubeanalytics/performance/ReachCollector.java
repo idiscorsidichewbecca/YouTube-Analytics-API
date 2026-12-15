@@ -1,7 +1,7 @@
 package it.chewbecca.youtubeanalytics.performance;
 
 import io.micrometer.core.instrument.MeterRegistry;
-import it.chewbecca.youtubeanalytics.client.YouTubeDataClient;
+import it.chewbecca.youtubeanalytics.service.YoutubeCatalogService;
 import it.chewbecca.youtubeanalytics.exception.YoutubeNotConnectedException;
 import it.chewbecca.youtubeanalytics.oauth.GoogleAccessTokenService;
 import org.slf4j.Logger;
@@ -14,7 +14,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Objects;
-import java.util.stream.Collectors;
 
 @Service
 public class ReachCollector {
@@ -22,7 +21,7 @@ public class ReachCollector {
     private final YouTubeReportingClient reporting;
     private final ReachRepository reach;
     private final GoogleAccessTokenService tokens;
-    private final YouTubeDataClient data;
+    private final YoutubeCatalogService data;
     private final Clock clock;
     private final MeterRegistry metrics;
     private final boolean enabled;
@@ -30,7 +29,7 @@ public class ReachCollector {
     private volatile Status last = new Status("NOT_RUN", null, null, null, null, 0);
 
     public ReachCollector(YouTubeReportingClient reporting, ReachRepository reach, GoogleAccessTokenService tokens,
-                          YouTubeDataClient data, Clock clock, MeterRegistry metrics,
+                          YoutubeCatalogService data, Clock clock, MeterRegistry metrics,
                           @Value("${app.performance.reporting-enabled:false}") boolean enabled,
                           @Value("${app.performance.reporting-create-job:false}") boolean allowJobCreation) {
         this.reporting = reporting;
@@ -46,6 +45,13 @@ public class ReachCollector {
     @Scheduled(cron = "${app.performance.reporting-cron:0 20 */6 * * *}", zone = "Europe/Rome")
     public synchronized void collect() {
         if (!enabled) return;
+        performance.measure("Impressioni", () -> { collectEnabled(); return null; });
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private it.chewbecca.youtubeanalytics.growthhub.StudioPerformance performance;
+
+    private void collectEnabled() {
         Instant now = clock.instant();
         String channel = null;
         int imported = 0;
@@ -68,17 +74,16 @@ public class ReachCollector {
             }
             var newest = reporting.latestReports(jobs);
             String owner = channel;
-            var existing = data.getAllUploadedVideos(credential.getUploadsPlaylistId()).stream()
-                    .filter(video -> video.available() && owner.equals(video.channelId()))
-                    .map(YouTubeDataClient.VideoMetadata::videoId).collect(Collectors.toSet());
+            var existing = data.ownedIds(owner, credential.getUploadsPlaylistId());
             for (var report : newest) {
                 if (reach.isCurrent(channel, report.day(), report.created(), report.id())) continue;
-                var rows = reporting.download(channel, report).stream()
-                        .filter(row -> existing.contains(row.videoId())).toList();
-                if (!channel.equals(tokens.requireCredential().getChannelId())) {
-                    throw new IllegalStateException("Il canale OAuth è cambiato durante il download");
-                }
-                reach.replace(channel, report.day(), report.created(), report.id(), now, rows);
+                reporting.consume(report, reader -> {
+                    reach.importCsv(owner, report, now, reader, existing, () -> {
+                        if (!owner.equals(tokens.requireCredential().getChannelId()))
+                            throw new IllegalStateException("Il canale OAuth è cambiato durante il download");
+                    });
+                    return null;
+                });
                 imported++;
             }
             reach.removeMissingVideos(channel, existing);

@@ -51,6 +51,7 @@ public class YouTubeShortUploadClient {
         }
     }
 
+    @org.springframework.cache.annotation.CacheEvict(cacheNames = {"channelMetadata", "videoCatalog", "thumbnailAudit", "recentPerformance", "historicPerformance", "shortPublishingRecommendation"}, allEntries = true)
     public String schedule(MultipartFile multipart, String title, String description, Instant when, boolean madeForKids) {
         validateFile(multipart);
         Path temp = null;

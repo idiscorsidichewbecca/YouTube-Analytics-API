@@ -1,7 +1,7 @@
 package it.chewbecca.youtubeanalytics.performance;
 
 import io.micrometer.core.instrument.MeterRegistry;
-import it.chewbecca.youtubeanalytics.client.YouTubeDataClient;
+import it.chewbecca.youtubeanalytics.service.YoutubeCatalogService;
 import it.chewbecca.youtubeanalytics.exception.YoutubeNotConnectedException;
 import it.chewbecca.youtubeanalytics.oauth.GoogleAccessTokenService;
 import org.slf4j.Logger;
@@ -11,7 +11,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
-import java.util.stream.Collectors;
 
 @Component
 public class EndScreenCollector {
@@ -19,14 +18,14 @@ public class EndScreenCollector {
     private final YouTubeReportingClient api;
     private final EndScreenReportingRepository store;
     private final GoogleAccessTokenService tokens;
-    private final YouTubeDataClient videos;
+    private final YoutubeCatalogService videos;
     private final Clock clock;
     private final MeterRegistry metrics;
     private final boolean enabled;
     private final boolean allowJobCreation;
 
     public EndScreenCollector(YouTubeReportingClient api, EndScreenReportingRepository store,
-                              GoogleAccessTokenService tokens, YouTubeDataClient videos, Clock clock, MeterRegistry metrics,
+                              GoogleAccessTokenService tokens, YoutubeCatalogService videos, Clock clock, MeterRegistry metrics,
                               @Value("${app.performance.end-screen-reporting-enabled:false}") boolean enabled,
                               @Value("${app.performance.reporting-create-job:false}") boolean allowJobCreation) {
         this.api = api;
@@ -42,6 +41,13 @@ public class EndScreenCollector {
     @Scheduled(cron = "${app.performance.end-screen-reporting-cron:0 45 */6 * * *}", zone = "Europe/Rome")
     public synchronized void collect() {
         if (!enabled) return;
+        performance.measure("Schermate finali", () -> { collectEnabled(); return null; });
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private it.chewbecca.youtubeanalytics.growthhub.StudioPerformance performance;
+
+    private void collectEnabled() {
         try {
             var credential = tokens.requireCredential();
             var owner = credential.getChannelId();
@@ -51,9 +57,7 @@ public class EndScreenCollector {
                 if (allowJobCreation && api.supports(type)) api.createJob(type);
                 return;
             }
-            var current = videos.getAllUploadedVideos(credential.getUploadsPlaylistId()).stream()
-                    .filter(video -> video.available() && owner.equals(video.channelId()))
-                    .map(YouTubeDataClient.VideoMetadata::videoId).collect(Collectors.toSet());
+            var current = videos.ownedIds(owner, credential.getUploadsPlaylistId());
             var newest = api.latestReports(jobs);
             for (var report : newest) {
                 if (store.isCurrent(owner, report)) continue;

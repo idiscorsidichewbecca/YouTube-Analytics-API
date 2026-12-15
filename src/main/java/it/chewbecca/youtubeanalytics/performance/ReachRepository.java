@@ -29,9 +29,28 @@ public class ReachRepository {
     @Transactional
     public void replace(String channel, LocalDate day, Instant created, String report, Instant imported,
                         List<ReachCsv.VideoDay> rows) {
-        if (isCurrent(channel, day, created, report)) return;
+        if (beginDay(channel, day, created, report, imported)) insert(channel, day, rows);
+    }
+
+    @Transactional(rollbackFor = java.io.IOException.class)
+    public void importCsv(String channel, YouTubeReportingClient.Report report, Instant now,
+                          java.io.Reader input, java.util.Set<String> owned, Runnable verifyOwner) throws java.io.IOException {
+        if (!beginDay(channel, report.day(), report.created(), report.id(), now)) return;
+        var batch = new ReportBatch<ReachCsv.VideoDay>(row -> owned.contains(row.videoId()),
+                rows -> insert(channel, report.day(), rows));
+        ReachCsv.read(input, channel, report.day(), batch);
+        batch.flush();
+        verifyOwner.run();
+    }
+
+    private boolean beginDay(String channel, LocalDate day, Instant created, String report, Instant imported) {
+        if (isCurrent(channel, day, created, report)) return false;
         jdbc.update("delete from advisor_reach_day where channel_id=? and report_day=?", channel, day);
         jdbc.update("insert into advisor_reach_day values (?,?,?,?,?,?)", channel, day, report, utc(created), utc(imported), utc(imported));
+        return true;
+    }
+
+    private void insert(String channel, LocalDate day, List<ReachCsv.VideoDay> rows) {
         jdbc.batchUpdate("insert into advisor_video_reach values (?,?,?,?,?)", rows, 250, (statement, row) -> {
             statement.setString(1, channel);
             statement.setObject(2, day);

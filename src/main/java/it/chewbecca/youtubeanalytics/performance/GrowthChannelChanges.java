@@ -208,6 +208,7 @@ public class GrowthChannelChanges {
         return draft;
     }
 
+    @org.springframework.cache.annotation.CacheEvict(cacheNames = {"channelMetadata", "videoCatalog", "thumbnailAudit", "recentPerformance", "historicPerformance", "shortPublishingRecommendation"}, allEntries = true, condition = "!#p2")
     public synchronized Object apply(String id, String confirmation, boolean simulate) {
         var draft = draft(id);
         var preview = draft.preview();
@@ -224,6 +225,7 @@ public class GrowthChannelChanges {
 
     /** Only the Hub worker may invoke this method after claiming an authenticated approval.
      * The persisted immutable draft retains its original ownership and ETag checks. */
+    @org.springframework.cache.annotation.CacheEvict(cacheNames = {"channelMetadata", "videoCatalog", "thumbnailAudit", "recentPerformance", "historicPerformance", "shortPublishingRecommendation"}, allEntries = true, condition = "!#p1")
     public synchronized Object applyHub(Draft d,boolean simulate) {
         if(d==null||!owner().equals(d.owner()))throw new IllegalStateException("Canale cambiato");
         return execute(d,simulate,false);

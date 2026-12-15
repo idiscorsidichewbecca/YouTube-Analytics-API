@@ -14,9 +14,13 @@ import java.util.*;
 @Service
 @ConditionalOnProperty(name="app.instagram.enabled", havingValue="true")
 public class InstagramQuizService {
+    private final InstagramWakeups wakeups;
+
     public static final ZoneId ROME=ZoneId.of("Europe/Rome");
     private final YouTubeQuizCalendar calendar; private final boolean live; private final JdbcTemplate db; private final InstagramGraphClient graph; private final Clock clock; private final ObjectMapper json;
-    public InstagramQuizService(JdbcTemplate db,InstagramGraphClient graph,Clock clock,ObjectMapper json,YouTubeQuizCalendar calendar, @org.springframework.beans.factory.annotation.Value("${app.instagram.live-enabled:false}") boolean live) {this.calendar=calendar;this.live=live;this.db=db;this.graph=graph;this.clock=clock;this.json=json;}
+    public InstagramQuizService(JdbcTemplate db,InstagramGraphClient graph,Clock clock,ObjectMapper json,YouTubeQuizCalendar calendar, @org.springframework.beans.factory.annotation.Value("${app.instagram.live-enabled:false}") boolean live, InstagramWakeups wakeups) {
+        this.wakeups = wakeups;
+        this.calendar=calendar;this.live=live;this.db=db;this.graph=graph;this.clock=clock;this.json=json;}
     public record QuizInput(String continuity,String question,String answer,String source) {}
     public record OpinionInput(String question,String cta) {}
     public record DatedQuizInput(String date,String continuity,String question,String answer,String source,String question_time,String answer_time) {}
@@ -361,6 +365,7 @@ public class InstagramQuizService {
         }
         graph.requirePublishingConnection();
         db.update("UPDATE ig_quiz_story SET status='SCHEDULED' WHERE quiz_id IN (SELECT id FROM ig_quiz WHERE batch_id=?) AND status='DRAFT'",id);
+        wakeups.stories.invalidateAfterCommit();
         db.update("UPDATE ig_quiz_batch SET status='SCHEDULED' WHERE id=?",id); return status(id);
     }
     @Transactional

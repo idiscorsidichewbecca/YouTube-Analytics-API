@@ -16,6 +16,8 @@ import java.time.OffsetDateTime;
 @Component
 @ConditionalOnProperty(name = {"app.instagram.enabled", "app.instagram.reels-enabled"}, havingValue = "true")
 class InstagramReelWorker {
+    private final InstagramWakeups wakeups;
+
     private static final Logger LOG = LoggerFactory.getLogger(InstagramReelWorker.class);
     private final JdbcTemplate db;
     private final InstagramGraphClient graph;
@@ -26,7 +28,8 @@ class InstagramReelWorker {
 
     InstagramReelWorker(JdbcTemplate db, InstagramGraphClient graph, ReelAssets assets, Clock clock,
                         @Value("${app.instagram.public-url}") String url,
-                        @Value("${app.instagram.reels-live-enabled}") boolean live) {
+                        @Value("${app.instagram.reels-live-enabled}") boolean live, InstagramWakeups wakeups) {
+        this.wakeups = wakeups;
         this.db = db;
         this.graph = graph;
         this.assets = assets;
@@ -44,6 +47,10 @@ class InstagramReelWorker {
     @Scheduled(fixedDelay = 30_000)
     void advance() {
         if (!live) return;
+        if (!wakeups.reels.due(clock.instant(), () -> db.queryForObject("""
+                SELECT min(next_attempt_at) FROM ig_reel_schedule
+                WHERE state IN ('SCHEDULED','PREPARING','PROCESSING','UNKNOWN','PUBLISHING')
+                """, OffsetDateTime.class))) return;
         OffsetDateTime now = now();
         db.update("""
                 UPDATE ig_reel_schedule SET state='UNKNOWN',error_code='PUBLISH_RESULT_UNCONFIRMED',next_attempt_at=?
@@ -101,7 +108,7 @@ class InstagramReelWorker {
             case "FINISHED" -> {
                 if (!now().isBefore(job.at())) publish(job);
             }
-            case "PUBLISHED" -> markPublished(job.id(), null, "PROCESSING");
+            case "PUBLISHED" -> markPublished(job, null, "PROCESSING");
             case "ERROR", "EXPIRED" -> fail(job.id(), "PROCESSING", "REEL_CONTAINER_" + status);
             default -> { /* Continue polling at the next worker tick. */ }
         }
@@ -114,7 +121,7 @@ class InstagramReelWorker {
                 """, now().plusMinutes(5), job.id()) != 1) return;
         try {
             String mediaId = graph.publish(job.account(), job.container());
-            markPublished(job.id(), mediaId, "PUBLISHING");
+            markPublished(job, mediaId, "PUBLISHING");
         } catch (RuntimeException ex) {
             db.update("""
                     UPDATE ig_reel_schedule SET state='UNKNOWN',error_code=?,next_attempt_at=?
@@ -135,13 +142,23 @@ class InstagramReelWorker {
             return;
         }
         if ("PUBLISHED".equals(graph.containerStatus(job.account(), job.container()))) {
-            markPublished(job.id(), null, "UNKNOWN");
+            markPublished(job, null, "UNKNOWN");
         }
     }
 
-    private void markPublished(String id, String media, String previous) {
-        db.update("UPDATE ig_reel_schedule SET state='PUBLISHED',media_id=?,error_code=NULL WHERE id=? AND state=?",
-                media, id, previous);
+    private void markPublished(InstagramReelSchedule.Job job, String media, String previous) {
+        if (db.update("UPDATE ig_reel_schedule SET state='PUBLISHED',media_id=?,error_code=NULL WHERE id=? AND state=?",
+                media, job.id(), previous) == 1) removeAssets(job.id(), job.key());
+    }
+
+    private void removeAssets(String id, String key) {
+        try {
+            assets.remove(key);
+            db.update("UPDATE ig_reel_schedule SET assets_removed=TRUE WHERE id=?", id);
+        } catch (IOException | RuntimeException ex) {
+            // Cleanup retries separately. Never retry a successful publication.
+            LOG.warn("Instagram Reel media cleanup deferred job={}", id);
+        }
     }
 
     private void fail(String id, String previous, String code) {
@@ -152,18 +169,11 @@ class InstagramReelWorker {
     @Scheduled(fixedDelay = 900_000)
     void cleanup() {
         var jobs = db.query("""
-                SELECT * FROM ig_reel_schedule WHERE assets_removed=FALSE
+                SELECT id,asset_key FROM ig_reel_schedule WHERE assets_removed=FALSE
                 AND (state IN ('PUBLISHED','FAILED','MISSED') OR (state='UNKNOWN' AND publish_at<?))
                 LIMIT 30
-                """, InstagramReelSchedule.JOB, now().minusHours(25));
-        for (var job : jobs) {
-            try {
-                assets.remove(job.key());
-                db.update("UPDATE ig_reel_schedule SET assets_removed=TRUE WHERE id=?", job.id());
-            } catch (IOException ex) {
-                LOG.warn("Instagram Reel media cleanup failed job={}", job.id());
-            }
-        }
+                """, (rs,i)->java.util.Map.entry(rs.getString(1),rs.getString(2)), now().minusHours(25));
+        for (var job : jobs) removeAssets(job.getKey(), job.getValue());
         try {
             assets.cleanOrphans(clock.instant(), key -> Boolean.TRUE.equals(db.queryForObject(
                     "SELECT COUNT(*)>0 FROM ig_reel_schedule WHERE asset_key=?", Boolean.class, key)));

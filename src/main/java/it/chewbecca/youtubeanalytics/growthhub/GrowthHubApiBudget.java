@@ -18,6 +18,8 @@ import java.util.function.Supplier;
 @Component
 @ConditionalOnProperty(name = "app.growth-hub.enabled", havingValue = "true")
 public class GrowthHubApiBudget {
+    @org.springframework.beans.factory.annotation.Autowired
+    private StudioPerformance performance;
     private static final ZoneId PACIFIC = ZoneId.of("America/Los_Angeles");
     private static final String DATA_PATH = "/youtube/v3/";
     private final GrowthHubStore store;
@@ -75,6 +77,7 @@ public class GrowthHubApiBudget {
         if (!store.reserveApiBudget(day, charge.bucket().name(), charge.units(), limit)) {
             throw new Deferred(charge.bucket(), nextReset(day));
         }
+        if (performance != null) performance.charged();
     }
 
     void withinApprovedExecution(Runnable action) {

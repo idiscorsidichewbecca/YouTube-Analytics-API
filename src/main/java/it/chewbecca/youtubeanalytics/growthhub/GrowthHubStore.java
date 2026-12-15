@@ -136,9 +136,9 @@ public class GrowthHubStore {
         if (rows.size()!=1) throw new ResponseStatusException(NOT_FOUND,message);
         return rows.getFirst();
     }
-    public List<Member> members() { return db.query("select * from gh_member order by id",GrowthHubStore::member); }
-    public Member member(String id) { return one(db.query("select * from gh_member where id=?",GrowthHubStore::member,id),"Utente non trovato"); }
-    private void lockMember(String id) { one(db.query("select * from gh_member where id=? for update",GrowthHubStore::member,id),"Utente non trovato"); }
+    public List<Member> members() { return db.query("select id,display_name,responsibility,active from gh_member order by id",GrowthHubStore::member); }
+    public Member member(String id) { return one(db.query("select id,display_name,responsibility,active from gh_member where id=?",GrowthHubStore::member,id),"Utente non trovato"); }
+    private void lockMember(String id) { one(db.query("select id,display_name,responsibility,active from gh_member where id=? for update",GrowthHubStore::member,id),"Utente non trovato"); }
     public Member authenticate(String token) {
         if (token==null || !token.matches("[A-Za-z0-9_-]{43}")) throw new ResponseStatusException(UNAUTHORIZED,"Accesso richiesto");
         var rows=db.query("select * from gh_member where token_hash=? and active=true",GrowthHubStore::member,digest(token));
@@ -323,12 +323,26 @@ public class GrowthHubStore {
         catch (Exception e) { throw new IllegalStateException(e); }
     }
 
-    public Schedule schedule() {
-        return one(db.query("select * from gh_schedule where id=1",(r,i)->new Schedule(r.getInt("report_day"),
+    private static Schedule readSchedule(java.sql.ResultSet r, int index) throws java.sql.SQLException {
+        return new Schedule(r.getInt("report_day"),
                 r.getObject("report_time",LocalTime.class),r.getObject("execution_time",LocalTime.class),
                 r.getBoolean("enabled"),r.getInt("revision"),r.getInt("execution_day"),r.getInt("editorial_expiry_day"),
                 r.getObject("editorial_expiry_time",LocalTime.class),r.getInt("thumbnail_day"),r.getObject("thumbnail_time",LocalTime.class),
-                r.getInt("thumbnail_expiry_day"),r.getObject("thumbnail_expiry_time",LocalTime.class))),"Configurazione assente");
+                r.getInt("thumbnail_expiry_day"),r.getObject("thumbnail_expiry_time",LocalTime.class));
+    }
+
+    public Schedule schedule() {
+        return one(db.query("select * from gh_schedule where id=1",GrowthHubStore::readSchedule),"Configurazione assente");
+    }
+
+    record TickState(Schedule schedule, boolean blocked, boolean expired) {}
+    TickState tickState() {
+        return one(db.query("""
+                select s.*, exists(select 1 from gh_automation_health where blocked_at is not null) as blocked,
+                       exists(select 1 from gh_task where status='PENDING' and expires_at<=?) as expired
+                from gh_schedule s where s.id=1
+                """, (r,i)->new TickState(readSchedule(r,i),r.getBoolean("blocked"),r.getBoolean("expired")),now()),
+                "Configurazione assente");
     }
     public Schedule updateSchedule(Schedule s) {
         if(s.day()<1||s.day()>7||s.reportTime()==null||s.executionTime()==null
@@ -475,8 +489,9 @@ public class GrowthHubStore {
         return rows.stream().findFirst();
     }
     /** Fill missing calendar fields only; never move an existing deadline or task. */
-    void repairOpenWeekCalendar(LocalDate key) {
-        var config=schedule();
+    void repairOpenWeekCalendar(LocalDate key) { repairOpenWeekCalendar(key, schedule()); }
+
+    void repairOpenWeekCalendar(LocalDate key, Schedule config) {
         var time=now();
         tx.executeWithoutResult(t -> {
             var weeks=db.query("""
@@ -543,14 +558,30 @@ public class GrowthHubStore {
     }
 
     public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore,JsonNode socialDashboard) {}
-    public Overview overview(String memberId) {
+    public Overview overview(String memberId) { return overview(memberId, false); }
+
+    /** The app only needs story timing on the initial screen. Keep the full MCP response separate. */
+    public List<Report> displayReports(String memberId, boolean details) {
+        String fields = details
+                ? "jsonb_build_object('resultUpdates', r.evidence_json::jsonb->'resultUpdates', 'thumbnailCandidates', r.evidence_json::jsonb->'thumbnailCandidates')"
+                : "case when r.member_id='pietro' then jsonb_build_object('storyTiming', r.evidence_json::jsonb->'storyTiming') else '{}'::jsonb end";
+        return db.query("""
+                select r.id,r.week_id,r.member_id,r.status,r.title,r.summary, %s as evidence_json
+                from gh_report r join gh_week w on w.id=r.week_id
+                where r.member_id=? and w.expires_at>? order by w.week_start desc limit 8
+                """.formatted(fields), this::report, memberId, now());
+    }
+
+    public Overview overview(String memberId, boolean compact) {
         var member=member(memberId);
         var tasks=db.query("""
-                select t.* from gh_task t join gh_week w on w.id=t.week_id
+                select t.id,t.week_id,t.member_id,t.kind,t.target_id,t.title,t.reason,t.before_text,t.after_text,
+                t.source_id,t.source_revision,t.source_choice,t.status,t.revision,t.decided_at,t.execution_started_at,
+                t.completed_at,t.result_code,t.created_at,t.expires_at,t.execution_due_at,t.execution_retry_at from gh_task t join gh_week w on w.id=t.week_id
                 where t.member_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind<>'MANUAL'
                 order by t.created_at desc,t.id limit 100
                 """,GrowthHubStore::task,memberId,now());
-        return new Overview(member,reports(memberId),tasks,activeCount(memberId),proposalLimit(memberId),channelScore(),socialDashboard(memberId));
+        return new Overview(member,compact ? displayReports(memberId,false) : reports(memberId),tasks,activeCount(memberId),proposalLimit(memberId),channelScore(),socialDashboard(memberId));
     }
 
     /** Shared editorial/analytics snapshot only; no private member task payloads or raw comments. */

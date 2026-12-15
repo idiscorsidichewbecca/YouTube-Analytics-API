@@ -11,7 +11,8 @@ WORKDIR /app
 
 COPY pom.xml .
 
-RUN mvn -B -DskipTests dependency:go-offline
+# Resolve project dependencies without fetching unrelated reporting plugins.
+RUN mvn -B -ntp dependency:resolve
 
 COPY src ./src
 COPY --from=ui-build /ui/dist/ ./src/main/resources/static/hub/
@@ -19,7 +20,7 @@ COPY build-tools/GenerateHubIcons.java ./build-tools/GenerateHubIcons.java
 RUN java -Djava.awt.headless=true build-tools/GenerateHubIcons.java src/main/resources/instagram/quiz-template.png src/main/resources/static/hub
 
 # Gate deploys on the persistent caption cache and client regression tests.
-RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubApiBudgetTest,GrowthHubCoordinatorTest,GrowthHubMemoryGuardTest,YoutubeCatalogServiceTest,YouTubeReportingClientStreamTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest,ThumbnailStyleReferencesTest,ThumbnailAdviceTest
+RUN mvn -B -ntp clean package -Dtest=ReportBatchTest,StudioPersistenceTest,InstagramReelScheduleTest,CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubApiBudgetTest,GrowthHubCoordinatorTest,GrowthHubMemoryGuardTest,YoutubeCatalogServiceTest,YouTubeReportingClientStreamTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest,ThumbnailStyleReferencesTest,ThumbnailAdviceTest
 
 
 FROM eclipse-temurin:21-jre-jammy

@@ -35,9 +35,20 @@ public class GrowthHubLoginController {
         store.logoutSession(token);return response(Map.of("status","OK"));
     }
 
+    @GetMapping("/admin/members/{id}/summary")
+    public ResponseEntity<?> summary(@RequestHeader(value="X-Growth-Token",required=false) String token,@PathVariable String id) {
+        store.requireHubAdmin(token);
+        return response(store.overview(id,true));
+    }
+    @GetMapping("/admin/members/{id}/reports")
+    public ResponseEntity<?> reports(@RequestHeader(value="X-Growth-Token",required=false) String token,@PathVariable String id) {
+        store.requireHubAdmin(token);
+        return response(store.displayReports(id,true));
+    }
+
     @GetMapping("/admin/status")
     public ResponseEntity<?> status(@RequestHeader(value="X-Growth-Token",required=false) String token) {
-        store.requireHubAdmin(token);return response(coordinator.status());
+        store.requireHubAdmin(token);return response(coordinator.adminStatus());
     }
     @PostMapping("/admin/automation/resume")
     public ResponseEntity<?> resumeAutomation(@RequestHeader(value="X-Growth-Token",required=false) String token) {

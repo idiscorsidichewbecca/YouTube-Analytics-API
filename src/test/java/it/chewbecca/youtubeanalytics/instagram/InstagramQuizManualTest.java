@@ -25,6 +25,7 @@ class InstagramQuizManualTest {
     private final InstagramQuizService.QuizInput entry=new InstagramQuizService.QuizInput(
             "CANON","Quale dettaglio viene rivelato nel romanzo?","Una risposta verificabile sufficientemente lunga.","Romanzo di esempio, capitolo 12");
 
+    private final InstagramWakeups wakeups = new InstagramWakeups();
     private JdbcTemplate db;
     @BeforeEach void init() throws Exception{
         var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";DB_CLOSE_DELAY=-1","sa","");
@@ -38,8 +39,59 @@ class InstagramQuizManualTest {
         when(clock.getZone()).thenReturn(ZoneOffset.UTC);
         when(clock.instant()).thenReturn(start);
         db=new JdbcTemplate(ds);
-        service=new InstagramQuizService(db,graph,clock,new ObjectMapper(),calendar,true);
+        service=new InstagramQuizService(db,graph,clock,new ObjectMapper(),calendar,true,wakeups);
         tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+    }
+
+    @Test void cleanupRetainsStatisticsAndProtectsScheduledMedia(){
+        var draft=service.prepareManual(entry,"NOW",null);
+        service.stage(draft.id(),1,new byte[]{1},null);
+        var cleanup=new InstagramImageCleanup(db,clock,mock(it.chewbecca.youtubeanalytics.growthhub.StudioPerformance.class));
+        db.update("update ig_quiz_story set status='SCHEDULED'");
+        when(clock.instant()).thenReturn(start.plus(Duration.ofDays(20)));
+        cleanup.clean();
+        assertThat(db.queryForObject("select image_data from ig_quiz_story",String.class)).isNotNull();
+        db.update("update ig_quiz_story set status='PUBLISHED',published_at=?,reach_count=42",
+                OffsetDateTime.now(clock).minusHours(47));
+        cleanup.clean();
+        assertThat(db.queryForObject("select image_data from ig_quiz_story",String.class)).isNotNull();
+        when(clock.instant()).thenReturn(start.plus(Duration.ofDays(21)));
+        cleanup.clean();
+        assertThat(db.queryForObject("select image_data from ig_quiz_story",String.class)).isNull();
+        assertThat(db.queryForObject("select reach_count from ig_quiz_story",Integer.class)).isEqualTo(42);
+    }
+
+    @Test void cleanupOnlyClearsImagesOfEntirelyExpiredDrafts(){
+        var draft=service.prepareManual(entry,"NOW",null);
+        service.stage(draft.id(),1,new byte[]{1},null);
+        var cleanup=new InstagramImageCleanup(db,clock,mock(it.chewbecca.youtubeanalytics.growthhub.StudioPerformance.class));
+        when(clock.instant()).thenReturn(start.plus(Duration.ofDays(14)));
+        cleanup.clean();
+        assertThat(db.queryForObject("select image_data from ig_quiz_story",String.class)).isNotNull();
+        when(clock.instant()).thenReturn(start.plus(Duration.ofDays(17)));
+        db.update("update ig_quiz_story set publish_at=?",OffsetDateTime.now(clock).plusHours(1));
+        cleanup.clean();
+        assertThat(db.queryForObject("select image_data from ig_quiz_story",String.class)).isNotNull();
+        when(clock.instant()).thenReturn(start.plus(Duration.ofDays(18)));
+        cleanup.clean();
+        assertThat(db.queryForObject("select image_data from ig_quiz_story",String.class)).isNull();
+    }
+
+    @Test void queueSleepsOnlyUntilCommitOrFallback(){
+        var queue=wakeups.stories;
+        assertThat(queue.due(start,()->null)).isFalse();
+        tx.executeWithoutResult(t->{
+            queue.invalidateAfterCommit();
+            assertThat(queue.due(start.plusSeconds(5),()->{throw new AssertionError("uncommitted change");})).isFalse();
+        });
+        assertThat(queue.due(start.plusSeconds(10),()->OffsetDateTime.now(clock))).isTrue();
+        assertThat(queue.due(start.plusSeconds(20),()->null)).isFalse();
+        tx.executeWithoutResult(t->{
+            queue.invalidateAfterCommit();
+            t.setRollbackOnly();
+        });
+        assertThat(queue.due(start.plusSeconds(319),()->{throw new AssertionError("unexpected poll");})).isFalse();
+        assertThat(queue.due(start.plusSeconds(320),()->OffsetDateTime.now(clock))).isTrue();
     }
 
     @Test void questionOnlyQueuesAtApprovalNotDraftTime(){
@@ -91,7 +143,7 @@ class InstagramQuizManualTest {
         assertThat(legacy.queryForObject("SELECT COUNT(*) FROM ig_quiz_story WHERE id='old-story'",Integer.class)).isEqualTo(1);
         var graph=mock(InstagramGraphClient.class);
         when(graph.account()).thenReturn("test-account");
-        var migrated=new InstagramQuizService(legacy,graph,clock,new ObjectMapper(),calendar,true);
+        var migrated=new InstagramQuizService(legacy,graph,clock,new ObjectMapper(),calendar,true,wakeups);
         var legacyTx=new TransactionTemplate(new DataSourceTransactionManager(ds));
         var recreated=legacyTx.execute(s->migrated.prepareManual(entry,"NOW",null));
         assertThat(recreated.id()).isNotEqualTo("old-batch");

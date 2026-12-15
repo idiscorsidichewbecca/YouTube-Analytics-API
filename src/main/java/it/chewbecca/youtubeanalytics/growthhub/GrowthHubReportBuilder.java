@@ -30,6 +30,8 @@ public class GrowthHubReportBuilder {
     private final InstagramAnalyticsService instagram;
     private final ObjectProvider<InstagramQuizService> stories;
     private final YouTubePublicationCalendar calendar;
+    @org.springframework.beans.factory.annotation.Autowired
+    private StudioPerformance performance;
     private final GrowthHubMemoryGuard memory;
     private final it.chewbecca.youtubeanalytics.performance.GrowthChannelChanges changes;
 
@@ -181,15 +183,20 @@ public class GrowthHubReportBuilder {
     private void capture(Map<String,Object> evidence,String name,Supplier<?> load) {
         try {
             if(!memory.available()) {
+                performance.source(name,"Memoria sopra soglia");
                 evidence.put(name,Map.of("status","UNAVAILABLE","note","Memoria container sopra soglia; approfondire dopo."));
                 return;
             }
             var v=load.get();
+            performance.source(name, v == null ? "Nessun dato" : null);
             evidence.put(name,v==null?Map.of("status","UNAVAILABLE"):v);
         } catch (GrowthHubApiBudget.Deferred deferred) {
             throw deferred;
         } catch(RuntimeException e) {
-            log.warn("growth_hub_source source={} exception={}",name,e.getClass().getSimpleName());
+            String reason = e instanceof it.chewbecca.youtubeanalytics.client.GoogleApiException google
+                    ? "Google HTTP " + google.getStatusCode() : e.getClass().getSimpleName();
+            performance.source(name, reason);
+            log.warn("growth_hub_source source={} exception={}",name,reason);
             evidence.put(name,Map.of("status","UNAVAILABLE","note","Sorgente non disponibile; controllare autorizzazione, quota o finestra."));
         }
     }

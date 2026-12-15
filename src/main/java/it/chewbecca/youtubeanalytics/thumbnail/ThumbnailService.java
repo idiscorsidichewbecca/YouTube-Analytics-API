@@ -34,10 +34,12 @@ public class ThumbnailService {
     private final JdbcClient jdbc;
     private final Clock clock;
     private final String style;
+    private final org.springframework.cache.Cache inventory;
 
     public ThumbnailService(YouTubeDataClient videos, GoogleAccessTokenService tokens, ShortsClassifier classifier,
                             YouTubeThumbnailClient youtube, JdbcClient jdbc, Clock clock,
-                            @Value("classpath:copertine/stile-chewbecca.txt") Resource style) throws IOException {
+                            @Value("classpath:copertine/stile-chewbecca.txt") Resource style, org.springframework.cache.CacheManager caches) throws IOException {
+        this.inventory = java.util.Objects.requireNonNull(caches.getCache("thumbnailAudit"));
         this.videos = videos;
         this.tokens = tokens;
         this.classifier = classifier;
@@ -52,11 +54,18 @@ public class ThumbnailService {
             throw new IllegalArgumentException("Pagina da 1 in poi, da 1 a 50 risultati");
         }
         var credential = tokens.requireCredential();
-        List<VideoMetadata> uploads = videos.getOwnedUploadsForThumbnailReview(credential.getUploadsPlaylistId());
-        List<Row> longVideos = uploads.stream()
-                .filter(v -> credential.getChannelId().equals(v.channelId()) && isLongVideo(v))
-                .map(ThumbnailService::row)
-                .toList();
+        String channel = credential.getChannelId();
+        String playlist = credential.getUploadsPlaylistId();
+        List<Row> longVideos;
+        try {
+            longVideos = inventory.get(List.of(channel, playlist), () -> videos
+                    .getOwnedUploadsForThumbnailReview(playlist).stream()
+                    .filter(v -> channel.equals(v.channelId()) && isLongVideo(v))
+                    .map(ThumbnailService::row).toList());
+        } catch (org.springframework.cache.Cache.ValueRetrievalException e) {
+            if (e.getCause() instanceof RuntimeException cause) throw cause;
+            throw e;
+        }
         int custom = (int) longVideos.stream().filter(v -> "CUSTOM".equals(v.thumbnailStatus())).count();
         int review = (int) longVideos.stream().filter(v -> "UNKNOWN".equals(v.thumbnailStatus())).count();
         var remaining = longVideos.stream().filter(v -> !"CUSTOM".equals(v.thumbnailStatus()))

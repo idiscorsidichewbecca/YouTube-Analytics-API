@@ -22,6 +22,8 @@ import java.util.UUID;
 @Service
 @ConditionalOnProperty(name = {"app.instagram.enabled", "app.instagram.reels-enabled"}, havingValue = "true")
 public class InstagramReelSchedule {
+    private final InstagramWakeups wakeups;
+
     static final RowMapper<Job> JOB = (rs, i) -> new Job(rs.getString("id"), rs.getString("account_id"),
             rs.getString("asset_key"), rs.getString("title"), rs.getString("caption"),
             rs.getObject("publish_at", OffsetDateTime.class), rs.getString("state"),
@@ -34,7 +36,8 @@ public class InstagramReelSchedule {
     private final boolean live;
 
     public InstagramReelSchedule(JdbcTemplate db, InstagramGraphClient graph, ReelAssets assets, Clock clock,
-                                @Value("${app.instagram.reels-live-enabled}") boolean live) {
+                                @Value("${app.instagram.reels-live-enabled}") boolean live, InstagramWakeups wakeups) {
+        this.wakeups = wakeups;
         this.db = db;
         this.graph = graph;
         this.assets = assets;
@@ -151,6 +154,7 @@ public class InstagramReelSchedule {
                             """, id, account, sourceHash, key, title, caption, at, at.toLocalDate(),
                             OffsetDateTime.now(clock), at.minusMinutes(5));
                     saved = true;
+                    wakeups.reels.invalidateAfterCommit();
                     return new ScheduledReel(new Receipt(new Status(id, title, caption, at, "SCHEDULED", null, null),
                             option.evidence() + note, option.comparableReels(), option.matchingDayAndHour()), cover);
                 } catch (DuplicateKeyException ex) {

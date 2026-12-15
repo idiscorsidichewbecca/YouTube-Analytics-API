@@ -11,9 +11,12 @@ import java.time.*;
 @Component
 @ConditionalOnProperty(name="app.instagram.enabled", havingValue="true")
 public class InstagramStoryWorker {
+    private final InstagramWakeups wakeups;
+
     private final YouTubeQuizCalendar calendar; private final JdbcTemplate db; private final InstagramGraphClient graph; private final Clock clock; private final String publicUrl; private final boolean live;
     public InstagramStoryWorker(JdbcTemplate db,InstagramGraphClient graph,Clock clock,YouTubeQuizCalendar calendar,
-        @Value("${app.instagram.public-url}") String publicUrl,@Value("${app.instagram.live-enabled:false}") boolean live){
+        @Value("${app.instagram.public-url}") String publicUrl,@Value("${app.instagram.live-enabled:false}") boolean live, InstagramWakeups wakeups) {
+        this.wakeups = wakeups;
         var uri=URI.create(publicUrl);if(!"https".equals(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null||uri.getQuery()!=null||uri.getFragment()!=null||!(uri.getPath().isEmpty()||"/".equals(uri.getPath())))throw new IllegalArgumentException("Instagram richiede un URL pubblico HTTPS del backend");
         this.calendar=calendar;this.db=db;this.graph=graph;this.clock=clock;this.publicUrl=publicUrl.replaceAll("/+$","");this.live=live;
     }
@@ -23,6 +26,9 @@ public class InstagramStoryWorker {
     @Scheduled(fixedDelayString="${app.instagram.scheduler-delay-ms:30000}")
     public void publishDue(){
         if(!live)return;
+        if(!wakeups.stories.due(clock.instant(), () -> db.queryForObject("""
+                SELECT min(publish_at) FROM ig_quiz_story WHERE status IN ('SCHEDULED','PUBLISHING')
+                """,OffsetDateTime.class)))return;
         final String account; try { account=graph.account(); } catch(RuntimeException e) { return; }
         db.update("UPDATE ig_quiz_story SET status='UNKNOWN',error_code='INTERRUPTED_WORKER_CHECK_META' WHERE account_id=? AND status='PUBLISHING' AND publish_at<?",account,now().minusHours(2));
         db.update("UPDATE ig_quiz_story SET status='MISSED',error_code='PUBLICATION_WINDOW_EXPIRED' WHERE account_id=? AND status='SCHEDULED' AND publish_at<?",account,now().minusHours(1));

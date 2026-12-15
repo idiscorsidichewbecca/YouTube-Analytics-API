@@ -25,6 +25,7 @@ public class YouTubeVideoChanges {
         return new Current(video.path("etag").asText(null), snippet);
     }
 
+    @org.springframework.cache.annotation.CacheEvict(cacheNames = {"channelMetadata", "videoCatalog", "thumbnailAudit", "recentPerformance", "historicPerformance", "shortPublishingRecommendation"}, allEntries = true)
     public void update(String id, Current current, String action, String value) {
         var properties = new LinkedHashMap<String, Object>();
         for (String key : List.of("title", "description", "categoryId", "tags", "defaultLanguage", "defaultAudioLanguage")) {

@@ -14,6 +14,13 @@ final class ExtendedReportingCsv {
     private ExtendedReportingCsv() {}
 
     static List<ReachRow> reach(Reader input, String channel, LocalDate day) throws IOException {
+        List<ReachRow> all = new ArrayList<>();
+        reach(input, channel, day, all::add);
+        return all;
+    }
+
+    static void reach(Reader input, String channel, LocalDate day,
+                       java.util.function.Consumer<ReachRow> emit) throws IOException {
         var csv = new Csv(input, channel, day);
         int source = csv.column("traffic_source_type");
         int detail = csv.column("traffic_source_detail");
@@ -21,22 +28,29 @@ final class ExtendedReportingCsv {
         int os = csv.column("operating_system");
         int impressions = csv.column("video_thumbnail_impressions");
         int ctr = csv.column("video_thumbnail_impressions_ctr");
-        List<ReachRow> result = new ArrayList<>();
-        Set<List<String>> records = new HashSet<>();
+        // Keep only fixed-size fingerprints across batches, including rows filtered by ownership.
+        Set<Dimensions> records = new HashSet<>();
+        var digest = sha256();
         for (var row = csv.next(); row != null; row = csv.next()) {
-            if (!records.add(List.of(csv.video(row), row.get(source), row.get(detail), row.get(device), row.get(os)))) {
+            if (!records.add(Dimensions.of(digest, csv.video(row), row.get(source), row.get(detail), row.get(device), row.get(os)))) {
                 throw new IOException("Dimensioni reach duplicate");
             }
             Long count = count(row.get(impressions));
             Double ratio = number(row.get(ctr));
             if (count == null || (ratio != null && ratio > 1)) throw new IOException("Riga reach non valida");
-            result.add(new ReachRow(csv.video(row), row.get(source), row.get(detail), row.get(device), row.get(os),
+            emit.accept(new ReachRow(csv.video(row), row.get(source), row.get(detail), row.get(device), row.get(os),
                     count, ratio));
         }
-        return result;
     }
 
     static List<SubtitleRow> subtitles(Reader input, String channel, LocalDate day) throws IOException {
+        List<SubtitleRow> all = new ArrayList<>();
+        subtitles(input, channel, day, all::add);
+        return all;
+    }
+
+    static void subtitles(Reader input, String channel, LocalDate day,
+                       java.util.function.Consumer<SubtitleRow> emit) throws IOException {
         var csv = new Csv(input, channel, day);
         int language = csv.column("subtitle_language");
         int translated = csv.column("subtitle_language_autotranslated");
@@ -45,13 +59,28 @@ final class ExtendedReportingCsv {
         int minutes = csv.column("watch_time_minutes");
         int premiumViews = csv.column("red_views");
         int premiumMinutes = csv.column("red_watch_time_minutes");
-        List<SubtitleRow> result = new ArrayList<>();
         for (var row = csv.next(); row != null; row = csv.next()) {
-            result.add(new SubtitleRow(csv.video(row), row.get(language), row.get(translated), count(row.get(engaged)),
+            emit.accept(new SubtitleRow(csv.video(row), row.get(language), row.get(translated), count(row.get(engaged)),
                     count(row.get(views)), number(row.get(minutes)), count(row.get(premiumViews)),
                     number(row.get(premiumMinutes))));
         }
-        return result;
+    }
+
+    private static java.security.MessageDigest sha256() {
+        try { return java.security.MessageDigest.getInstance("SHA-256"); }
+        catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    private record Dimensions(long a, long b, long c, long d) {
+        static Dimensions of(java.security.MessageDigest digest, String... values) {
+            for (String value : values) {
+                byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                for (int shift = 24; shift >= 0; shift -= 8) digest.update((byte) (bytes.length >>> shift));
+                digest.update(bytes);
+            }
+            var hash = java.nio.ByteBuffer.wrap(digest.digest());
+            return new Dimensions(hash.getLong(), hash.getLong(), hash.getLong(), hash.getLong());
+        }
     }
 
     private static Long count(String value) throws IOException {

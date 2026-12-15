@@ -1,7 +1,7 @@
 package it.chewbecca.youtubeanalytics.performance;
 
 import io.micrometer.core.instrument.MeterRegistry;
-import it.chewbecca.youtubeanalytics.client.YouTubeDataClient;
+import it.chewbecca.youtubeanalytics.service.YoutubeCatalogService;
 import it.chewbecca.youtubeanalytics.exception.YoutubeNotConnectedException;
 import it.chewbecca.youtubeanalytics.oauth.GoogleAccessTokenService;
 import org.slf4j.Logger;
@@ -28,7 +28,7 @@ public class ExtendedReportingCollector {
     private final YouTubeReportingClient reporting;
     private final ExtendedReportingRepository repository;
     private final GoogleAccessTokenService tokens;
-    private final YouTubeDataClient videos;
+    private final YoutubeCatalogService videos;
     private final MeterRegistry meters;
     private final Clock clock;
     private final boolean enabled;
@@ -36,7 +36,7 @@ public class ExtendedReportingCollector {
     private final Map<String, ReachCollector.Status> states = new ConcurrentHashMap<>();
 
     public ExtendedReportingCollector(YouTubeReportingClient reporting, ExtendedReportingRepository repository,
-                                      GoogleAccessTokenService tokens, YouTubeDataClient videos, Clock clock,
+                                      GoogleAccessTokenService tokens, YoutubeCatalogService videos, Clock clock,
                                       MeterRegistry meters, @Value("${app.performance.extended-reporting-enabled:false}") boolean enabled,
                                       @Value("${app.performance.reporting-create-job:false}") boolean createJobs) {
         this.reporting = reporting;
@@ -52,15 +52,20 @@ public class ExtendedReportingCollector {
     @Scheduled(cron = "${app.performance.extended-reporting-cron:0 35 */6 * * *}", zone = "Europe/Rome")
     public synchronized void collect() {
         if (!enabled) return;
+        performance.measure("Report estesi", () -> { collectEnabled(); return null; });
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private it.chewbecca.youtubeanalytics.growthhub.StudioPerformance performance;
+
+    private void collectEnabled() {
         var now = clock.instant();
         String channel = null;
         try {
             var credential = tokens.requireCredential();
             var owner = credential.getChannelId();
             channel = owner;
-            var owned = videos.getAllUploadedVideos(credential.getUploadsPlaylistId()).stream()
-                    .filter(video -> video.available() && owner.equals(video.channelId()))
-                    .map(YouTubeDataClient.VideoMetadata::videoId).collect(Collectors.toSet());
+            var owned = videos.ownedIds(owner, credential.getUploadsPlaylistId());
             for (String type : TYPES) collect(type, owner, owned, now);
         } catch (YoutubeNotConnectedException ignored) {
             states.clear();
@@ -91,17 +96,10 @@ public class ExtendedReportingCollector {
             var reports = reporting.latestReports(jobs);
             for (var report : reports) {
                 if (repository.isCurrent(owner, type, report)) continue;
-                if (REACH.equals(type)) {
-                    var rows = reporting.downloadSegmentedReach(owner, report).stream()
-                            .filter(row -> owned.contains(row.video())).toList();
-                    requireChannel(owner);
-                    repository.replaceReach(owner, report, now, rows);
-                } else {
-                    var rows = reporting.downloadSubtitles(owner, report).stream()
-                            .filter(row -> owned.contains(row.video())).toList();
-                    requireChannel(owner);
-                    repository.replaceSubtitles(owner, report, now, rows);
-                }
+                reporting.consume(report, reader -> {
+                    repository.importCsv(owner, type, report, now, reader, owned, () -> requireChannel(owner));
+                    return null;
+                });
                 imported++;
                 meters.counter("chewbecca.performance.extended_reporting.imported", "report", type).increment();
             }
