@@ -105,11 +105,29 @@ public class YouTubeAnalyticsClient {
                 .toList();
     }
 
+    public boolean historic(LocalDate end) {
+        return end.isBefore(LocalDate.now(java.time.ZoneId.of("America/Los_Angeles")).minusDays(7));
+    }
+
+    public record PerformanceKey(String channel, List<String> ids, LocalDate start, LocalDate end) {}
+
+    public PerformanceKey performanceKey(List<String> ids, LocalDate start, LocalDate end) {
+        return new PerformanceKey(accessTokenService.requireCredential().getChannelId(), List.copyOf(ids), start, end);
+    }
+
     /**
      * Recupera le metriche per tutti i video richiesti in batch.
      * Il filtro esplicito sui video consente di usare il video anche come dimensione
      * mantenendo le metriche del report di attività di base.
      */
+    @org.springframework.cache.annotation.Caching(cacheable = {
+        @org.springframework.cache.annotation.Cacheable(cacheNames = "historicPerformance",
+                condition = "#p0 != null && !#p0.isEmpty() && #p0.size() <= 3000 && #root.target.historic(#p2)",
+                key = "#root.target.performanceKey(#p0,#p1,#p2)"),
+        @org.springframework.cache.annotation.Cacheable(cacheNames = "recentPerformance",
+                condition = "#p0 != null && !#p0.isEmpty() && #p0.size() <= 3000 && !#root.target.historic(#p2)",
+                key = "#root.target.performanceKey(#p0,#p1,#p2)")
+    })
     public Map<String, AnalyticsMetrics> getAllVideoPerformance(List<String> videoIds,
                                                                 LocalDate startDate,
                                                                 LocalDate endDate) {
@@ -155,7 +173,7 @@ public class YouTubeAnalyticsClient {
                     null
             )), "video");
         }
-        return result;
+        return java.util.Collections.unmodifiableMap(result);
     }
 
     /** Views nei primi sette giorni di calendario dalla pubblicazione: finestra uguale per ogni video. */

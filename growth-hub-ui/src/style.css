@@ -488,3 +488,9 @@ input,select { background:#111318; border-color:#ffffff20; border-radius:10px; }
   .task-card:hover,.quick-stats button:hover,.report-action:hover { background:#242932; border-color:#e9be683d; }
   .hub-dock button:not(.active):hover { background:#ffffff0b; color:#fff; }
 }
+
+.studio-stats dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin:18px 0}
+.studio-stats dl>div{border:1px solid currentColor;border-color:color-mix(in srgb,currentColor 14%,transparent);padding:12px;border-radius:14px}
+.studio-stats dt{font-size:.8rem;opacity:.76}
+.studio-stats dd{margin:6px 0 0;font-weight:700;font-size:1.15rem;font-variant-numeric:tabular-nums}
+.studio-stats .member-info small{white-space:normal;overflow-wrap:anywhere}

@@ -14,7 +14,7 @@ import java.util.Locale;
 public final class ThumbnailImages {
     private ThumbnailImages() {}
 
-    public static byte[] normalize(Path image) throws IOException {
+    public static synchronized byte[] normalize(Path image) throws IOException {
         try (var input = ImageIO.createImageInputStream(image.toFile())) {
             if (input == null) throw new IllegalArgumentException("Immagine non leggibile");
             var readers = ImageIO.getImageReaders(input);
@@ -44,7 +44,7 @@ public final class ThumbnailImages {
         }
     }
 
-    public static byte[] boundedJpeg(byte[] normalized) throws IOException {
+    public static synchronized byte[] boundedJpeg(byte[] normalized) throws IOException {
         if(normalized.length<=400000)return normalized;
         BufferedImage image=ImageIO.read(new ByteArrayInputStream(normalized));
         if(image==null||image.getWidth()!=1280||image.getHeight()!=720)throw new IllegalArgumentException("JPEG non normalizzato");
@@ -63,7 +63,7 @@ public final class ThumbnailImages {
         image.flush();
         throw new IllegalArgumentException("Copertina oltre 400 KB dopo compressione");
     }
-    public static byte[] preview(byte[] jpeg) throws IOException {
+    public static synchronized byte[] preview(byte[] jpeg) throws IOException {
         var decoded=ImageIO.read(new ByteArrayInputStream(jpeg));
         if(decoded==null)throw new IllegalArgumentException("JPEG non valido");
         try{return fit(decoded,480,270);}finally{decoded.flush();}

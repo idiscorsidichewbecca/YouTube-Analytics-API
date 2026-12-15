@@ -70,7 +70,7 @@ public class YoutubeOAuthService {
     }
 
     @Transactional
-    @CacheEvict(cacheNames = {"channelMetadata", "videoCatalog"}, allEntries = true)
+    @CacheEvict(cacheNames = {"channelMetadata", "videoCatalog", "thumbnailAudit", "recentPerformance", "historicPerformance", "shortPublishingRecommendation"}, allEntries = true)
     public YoutubeCredential connect(String code, String state) {
         if (!stateStore.consume(state)) {
             throw new IllegalArgumentException("Parametro OAuth state assente, scaduto o non valido");
@@ -127,7 +127,7 @@ public class YoutubeOAuthService {
     }
 
     @Transactional
-    @CacheEvict(cacheNames = {"channelMetadata", "videoCatalog"}, allEntries = true)
+    @CacheEvict(cacheNames = {"channelMetadata", "videoCatalog", "thumbnailAudit", "recentPerformance", "historicPerformance", "shortPublishingRecommendation"}, allEntries = true)
     public void disconnect() {
         repository.findById(YoutubeCredential.SINGLETON_ID).ifPresent(credential -> {
             events.publishEvent(new ChannelDisconnected(credential.getChannelId()));

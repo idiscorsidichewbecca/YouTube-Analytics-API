@@ -28,6 +28,7 @@ class InstagramReelScheduleTest {
     private static final InstagramReelSchedule.DateWindow DEFAULT_WINDOW = new InstagramReelSchedule.DateWindow(null, null);
 
     @TempDir Path staging;
+    private final InstagramWakeups wakeups = new InstagramWakeups();
     private JdbcTemplate db;
     private final InstagramGraphClient graph = mock(InstagramGraphClient.class);
     private final ReelAssets assets = mock(ReelAssets.class);
@@ -50,7 +51,7 @@ class InstagramReelScheduleTest {
 
     @Test
     void schedulesInRomeKeepsOneDayPerReelAndDeduplicatesSameVideo() throws Exception {
-        var schedule = new InstagramReelSchedule(db, graph, assets, clock, true);
+        var schedule = new InstagramReelSchedule(db, graph, assets, clock, true, wakeups);
         Path first = Files.writeString(staging.resolve("first.mp4"), "video first");
         Path second = Files.writeString(staging.resolve("second.mp4"), "video second");
         var a = schedule.schedule(first, "Titolo A", "Descrizione", "TESTO A", 2, ReelCoverTemplate.PERSONAGGIO, DEFAULT_WINDOW).receipt();
@@ -69,7 +70,7 @@ class InstagramReelScheduleTest {
 
     @Test
     void selectsOnlyWithinEachInclusiveWindowAndRejectsAnOccupiedDay() throws Exception {
-        var schedule = new InstagramReelSchedule(db, graph, assets, clock, true);
+        var schedule = new InstagramReelSchedule(db, graph, assets, clock, true, wakeups);
         Path first = Files.writeString(staging.resolve("first.mp4"), "video first");
         Path second = Files.writeString(staging.resolve("second.mp4"), "video second");
         LocalDate dayOne = LocalDate.parse("2026-11-30");
@@ -92,10 +93,10 @@ class InstagramReelScheduleTest {
 
     @Test
     void usesMetaCustomCoverAndNeverRetriesAnUncertainPublish() throws Exception {
-        var schedule = new InstagramReelSchedule(db, graph, assets, clock, true);
+        var schedule = new InstagramReelSchedule(db, graph, assets, clock, true, wakeups);
         var reel = schedule.schedule(Files.writeString(staging.resolve("first.mp4"), "video"),
                 "Titolo", "Descrizione", "TESTO", 2, ReelCoverTemplate.PERSONAGGIO, DEFAULT_WINDOW).receipt().reel();
-        var worker = new InstagramReelWorker(db, graph, assets, clock, "https://example.com", true);
+        var worker = new InstagramReelWorker(db, graph, assets, clock, "https://example.com", true, wakeups);
         when(clock.instant()).thenReturn(reel.publishAt().minusMinutes(5).toInstant());
         when(graph.createReel(eq("123"), endsWith("/reel.mp4"), endsWith("/cover.jpg"), eq(reel.caption())))
                 .thenReturn("456");
@@ -110,11 +111,13 @@ class InstagramReelScheduleTest {
         when(graph.publish("123", "456")).thenThrow(new IllegalStateException("timeout"));
         worker.advance();
         assertEquals("UNKNOWN", schedule.status(reel.id()).getFirst().state());
+        assertEquals(false, db.queryForObject("select assets_removed from ig_reel_schedule where id=?", Boolean.class, reel.id()));
 
         when(clock.instant()).thenReturn(reel.publishAt().plusMinutes(2).toInstant());
         when(graph.containerStatus("123", "456")).thenReturn("PUBLISHED");
         worker.advance();
         assertEquals("PUBLISHED", schedule.status(reel.id()).getFirst().state());
+        assertEquals(true, db.queryForObject("select assets_removed from ig_reel_schedule where id=?", Boolean.class, reel.id()));
         verify(graph, times(1)).publish("123", "456");
     }
 

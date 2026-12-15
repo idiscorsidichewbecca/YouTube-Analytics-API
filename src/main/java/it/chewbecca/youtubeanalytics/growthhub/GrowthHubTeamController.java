@@ -14,6 +14,17 @@ public class GrowthHubTeamController {
     private final GrowthHubStore store;
     public GrowthHubTeamController(GrowthHubStore store) { this.store=store; }
 
+    @GetMapping("/me/summary")
+    public ResponseEntity<?> summary(@RequestHeader(value="X-Growth-Token",required=false) String token) {
+        var member=store.sessionMember(token);
+        return response(store.overview(member.id(),true));
+    }
+    @GetMapping("/me/reports")
+    public ResponseEntity<?> reports(@RequestHeader(value="X-Growth-Token",required=false) String token) {
+        var member=store.sessionMember(token);
+        return response(store.displayReports(member.id(),true));
+    }
+
     @GetMapping("/me")
     public ResponseEntity<?> me(@RequestHeader(value="X-Growth-Token",required=false) String token) {
         var member=store.sessionMember(token);

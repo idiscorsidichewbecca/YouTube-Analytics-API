@@ -39,6 +39,8 @@ public class GrowthHubCoordinator {
     private final GrowthChannelChanges changes;
     private final TimedCaptionGrowthService captions;
     private final ChannelGrowthService growth;
+    @org.springframework.beans.factory.annotation.Autowired
+    private StudioPerformance performance;
     private final GrowthHubMemoryGuard memory;
     private final GrowthHubChannelScore channelScore;
     private final GrowthHubInstagram instagram;
@@ -196,6 +198,12 @@ public class GrowthHubCoordinator {
         return status();
     }
     public Schedule updateSchedule(Schedule next) { return store.updateSchedule(next); }
+    public Map<String,Object> adminStatus() {
+        var result = status();
+        result.put("performance", performance.status());
+        return result;
+    }
+
     public Map<String,Object> status() {
         var schedule = store.schedule();
         var health = store.automationHealth();
@@ -276,22 +284,25 @@ public class GrowthHubCoordinator {
         if(!now.toLocalDate().equals(lastMaintenance)) {
             store.maintenance();lastMaintenance=now.toLocalDate();
         }
-        // Each proposal has its own persisted deadline; check it irrespective of the configured weekday.
-        store.expirePendingProposals();
-        if (Duration.between(refreshedQueue, clock.instant()).compareTo(Duration.ofHours(1)) >= 0) {
+        boolean hourly = Duration.between(refreshedQueue, clock.instant()).compareTo(Duration.ofHours(1)) >= 0;
+        if (hourly) {
             store.recoverExecution();
             store.recoverDiscovery();
             store.observeCompletedBatches();
-            nextDue = store.nextDue();
+        }
+        boolean changed = store.consumeQueueChange();
+        if (hourly || changed) nextDue = store.nextDue();
+        var state = store.tickState();
+        var s = state.schedule();
+        if (state.expired()) store.expirePendingProposals();
+        if (hourly) {
+            store.repairOpenWeekCalendar(weekKey(now.toLocalDate()), s);
             refreshedQueue = clock.instant();
         }
-        if (store.consumeQueueChange()) nextDue = store.nextDue();
-        var s = store.schedule();
-        store.repairOpenWeekCalendar(weekKey(now.toLocalDate()));
-        if (!s.enabled() || !store.schedulingAllowed() || !memory.available()) return;
+        if (!s.enabled() || state.blocked() || !memory.available()) return;
         if (!clock.instant().isBefore(nextScoreCheck)) {
             nextScoreCheck = clock.instant().plus(Duration.ofHours(6));
-            try { channelScore.refreshIfNeeded(); }
+            try { performance.measure("Controllo voto canale", () -> { channelScore.refreshIfNeeded(); return null; }); }
             catch (RuntimeException e) { log.warn("growth_hub_score unavailable exception={}", e.getClass().getSimpleName()); }
         }
         var key = openReportSlot(now, s);
@@ -304,7 +315,10 @@ public class GrowthHubCoordinator {
             for (int i = 0; i < 5 && memory.available(); i++) {
                 var next = store.claimNext();
                 if (next.isEmpty()) break;
-                budget.withinApprovedExecution(() -> execute(next.get()));
+                performance.measure("Ultima modifica approvata", () -> {
+                    budget.withinApprovedExecution(() -> execute(next.get()));
+                    return null;
+                });
                 store.observeCompletedBatches();
             }
             nextDue = store.nextDue();
@@ -341,7 +355,7 @@ public class GrowthHubCoordinator {
         }
         var opened = week.get();
         try {
-            String status = reports.generate(opened);
+            String status = performance.measure("Report settimanale", () -> reports.generate(opened));
             store.finishWeek(opened, status, "READY".equals(status) ? null : "PARTIAL".equals(status) ? "PARTIAL_SOURCES" : "REPORT_UNAVAILABLE");
         } catch (GrowthHubApiBudget.Deferred deferred) {
             store.recordDeferredReport(opened.id(), slot, deferred.retryAt());

@@ -81,20 +81,12 @@ public class YouTubeReportingClient {
         }).toList();
     }
 
-    public List<ReachCsv.VideoDay> download(String channel, Report report) {
-        return download(report, reader -> ReachCsv.read(reader, channel, report.day()));
+    void consume(Report report, CsvDecoder<Void> decoder) {
+        download(report, decoder);
     }
 
     public List<EndScreenReportingRepository.VideoDay> downloadEndScreens(String channel, Report report) {
         return download(report, reader -> EndScreenReportingRepository.parse(reader, channel, report.day()));
-    }
-
-    List<ExtendedReportingCsv.ReachRow> downloadSegmentedReach(String channel, Report report) {
-        return download(report, reader -> ExtendedReportingCsv.reach(reader, channel, report.day()));
-    }
-
-    List<ExtendedReportingCsv.SubtitleRow> downloadSubtitles(String channel, Report report) {
-        return download(report, reader -> ExtendedReportingCsv.subtitles(reader, channel, report.day()));
     }
 
     List<Report> latestReports(List<String> jobs) {
@@ -169,7 +161,7 @@ public class YouTubeReportingClient {
     }
 
     @FunctionalInterface
-    private interface CsvDecoder<T> {
+    interface CsvDecoder<T> {
         T decode(java.io.Reader reader) throws IOException;
     }
 

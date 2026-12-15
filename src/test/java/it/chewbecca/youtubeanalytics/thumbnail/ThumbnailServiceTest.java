@@ -50,7 +50,7 @@ class ThumbnailServiceTest {
                 LocalDate.of(2020, 9, 14), 500, List.of(), List.of()));
         service = new ThumbnailService(videos, tokens, classifier, youtube, JdbcClient.create(dataSource),
                 Clock.fixed(Instant.parse("2026-11-25T09:00:00Z"), ZoneOffset.UTC),
-                new ClassPathResource("copertine/stile-chewbecca.txt"));
+                new ClassPathResource("copertine/stile-chewbecca.txt"), new org.springframework.cache.caffeine.CaffeineCacheManager());
     }
 
     @Test

@@ -13,6 +13,13 @@ final class ReachCsv {
     private ReachCsv() {}
 
     static List<VideoDay> read(Reader input, String channel, LocalDate reportDay) throws IOException {
+        List<VideoDay> all = new ArrayList<>();
+        read(input, channel, reportDay, all::add);
+        return all;
+    }
+
+    static void read(Reader input, String channel, LocalDate reportDay,
+                       java.util.function.Consumer<VideoDay> emit) throws IOException {
         var reader = new BufferedReader(input);
         String header = reader.readLine();
         if (header == null) throw new IOException("Report reach CSV senza intestazione");
@@ -23,7 +30,6 @@ final class ReachCsv {
         int impressions = column(keys, "video_thumbnail_impressions");
         int ctr = column(keys, "video_thumbnail_impressions_ctr");
 
-        var rows = new ArrayList<VideoDay>();
         var seen = new HashSet<String>();
         String line;
         while ((line = reader.readLine()) != null) {
@@ -43,9 +49,8 @@ final class ReachCsv {
             if (count < 0 || (ratio != null && (!Double.isFinite(ratio) || ratio < 0 || ratio > 1))) {
                 throw new IOException("Metriche reach fuori intervallo");
             }
-            rows.add(new VideoDay(id, count, ratio));
+            emit.accept(new VideoDay(id, count, ratio));
         }
-        return rows;
     }
 
     static int column(List<String> keys, String name) throws IOException {

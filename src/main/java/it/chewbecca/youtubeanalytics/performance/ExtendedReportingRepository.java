@@ -37,6 +37,11 @@ public class ExtendedReportingRepository {
     public void replaceReach(String channel, YouTubeReportingClient.Report report, Instant now,
                              List<ExtendedReportingCsv.ReachRow> rows) {
         if (!replaceDay(channel, REACH, report, now)) return;
+        insertReach(channel, report, rows);
+    }
+
+    private void insertReach(String channel, YouTubeReportingClient.Report report,
+                              List<ExtendedReportingCsv.ReachRow> rows) {
         jdbc.batchUpdate("insert into advisor_segmented_reach values (?,?,?,?,?,?,?,?,?,?)", rows, 250, (ps, row) -> {
             ps.setString(1, channel);
             ps.setString(2, REACH);
@@ -55,6 +60,11 @@ public class ExtendedReportingRepository {
     public void replaceSubtitles(String channel, YouTubeReportingClient.Report report, Instant now,
                                  List<ExtendedReportingCsv.SubtitleRow> rows) {
         if (!replaceDay(channel, SUBTITLES, report, now)) return;
+        insertSubtitles(channel, report, rows);
+    }
+
+    private void insertSubtitles(String channel, YouTubeReportingClient.Report report,
+                              List<ExtendedReportingCsv.SubtitleRow> rows) {
         jdbc.batchUpdate("insert into advisor_subtitles values (?,?,?,?,?,?,?,?,?,?,?)", rows, 250, (ps, row) -> {
             ps.setString(1, channel);
             ps.setString(2, SUBTITLES);
@@ -68,6 +78,28 @@ public class ExtendedReportingRepository {
             ps.setObject(10, row.premiumViews());
             ps.setObject(11, row.premiumWatchMinutes());
         });
+    }
+
+    @Transactional(rollbackFor = java.io.IOException.class)
+    public void importCsv(String channel, String type, YouTubeReportingClient.Report report, Instant now,
+                          java.io.Reader input, Set<String> owned, Runnable verifyOwner) throws java.io.IOException {
+        if (!replaceDay(channel, type, report, now)) return;
+        switch (type) {
+            case REACH -> {
+                var batch = new ReportBatch<ExtendedReportingCsv.ReachRow>(row -> owned.contains(row.video()),
+                        rows -> insertReach(channel, report, rows));
+                ExtendedReportingCsv.reach(input, channel, report.day(), batch);
+                batch.flush();
+            }
+            case SUBTITLES -> {
+                var batch = new ReportBatch<ExtendedReportingCsv.SubtitleRow>(row -> owned.contains(row.video()),
+                        rows -> insertSubtitles(channel, report, rows));
+                ExtendedReportingCsv.subtitles(input, channel, report.day(), batch);
+                batch.flush();
+            }
+            default -> throw new IllegalArgumentException("Tipo report non valido");
+        }
+        verifyOwner.run();
     }
 
     private boolean replaceDay(String channel, String type, YouTubeReportingClient.Report report, Instant now) {

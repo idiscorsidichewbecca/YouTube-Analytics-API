@@ -8,6 +8,8 @@ import java.nio.file.Path;
 @Component
 public class GrowthHubMemoryGuard {
     private boolean paused, lightPaused;
+    private long observedPeak;
+    public synchronized long observedPeakBytes() { return observedPeak; }
     public record Snapshot(String source,long usedBytes,long limitBytes,double ratio,
                            long heapUsedBytes,long heapCommittedBytes,long heapMaxBytes,
                            long nonHeapUsedBytes,int threads,long gcCollections,long gcMillis,
@@ -23,6 +25,7 @@ public class GrowthHubMemoryGuard {
         if(reading==null)reading=read("/sys/fs/cgroup/memory/memory.usage_in_bytes","/sys/fs/cgroup/memory/memory.limit_in_bytes","cgroup-v1");
         long heapUsed=runtime.totalMemory()-runtime.freeMemory();
         if(reading==null)reading=new Reading("heap-fallback",heapUsed,runtime.maxMemory());
+        observedPeak = Math.max(observedPeak, reading.used());
         double ratio=reading.used()/(double)reading.limit();
         paused=blocked(paused,ratio,.85,.78);
         lightPaused=blocked(lightPaused,ratio,.90,.85);

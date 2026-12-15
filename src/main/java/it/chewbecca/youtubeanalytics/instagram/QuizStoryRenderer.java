@@ -21,7 +21,7 @@ public final class QuizStoryRenderer {
         }catch(IOException e){throw new IllegalStateException("Template quiz non leggibile",e);}
     }
 
-    public static byte[] render(byte[] template,String continuity,String body,String footer,boolean solution){
+    public static synchronized byte[] render(byte[] template,String continuity,String body,String footer,boolean solution){
         try {
             var background=ImageIO.read(new ByteArrayInputStream(template));
             if(background==null||background.getWidth()!=1080||background.getHeight()!=1920)
@@ -53,7 +53,7 @@ public final class QuizStoryRenderer {
         }catch(IOException e){throw new IllegalStateException("Impossibile renderizzare la storia",e);}
     }
     /** Minimal opinion stories, independent of the quiz background. */
-    public static byte[] renderOpinion(String question,String cta){
+    public static synchronized byte[] renderOpinion(String question,String cta){
         var canvas=new BufferedImage(1080,1920,BufferedImage.TYPE_INT_RGB);
         var g=canvas.createGraphics();
         try{

@@ -29,8 +29,19 @@ public class GrowthHubAdminController {
         admin(auth);
         if(!"true".equals(header))throw new ResponseStatusException(FORBIDDEN,"Header X-Growth-Admin richiesto");
     }
+    @GetMapping("/members/{id}/summary")
+    public ResponseEntity<?> summary(Authentication auth,@PathVariable String id) {
+        admin(auth);
+        return response(store.overview(id,true));
+    }
+    @GetMapping("/members/{id}/reports")
+    public ResponseEntity<?> reports(Authentication auth,@PathVariable String id) {
+        admin(auth);
+        return response(store.displayReports(id,true));
+    }
+
     @GetMapping("/status")
-    public ResponseEntity<?> status(Authentication auth) { admin(auth);return response(coordinator.status()); }
+    public ResponseEntity<?> status(Authentication auth) { admin(auth);return response(coordinator.adminStatus()); }
     @PostMapping("/automation/resume")
     public ResponseEntity<?> resumeAutomation(Authentication auth,@RequestHeader("X-Growth-Admin") String header) {
         mutate(auth,header);return response(coordinator.resumeAutomation());
