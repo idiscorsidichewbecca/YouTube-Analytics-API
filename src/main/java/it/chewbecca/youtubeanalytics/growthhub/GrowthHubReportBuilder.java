@@ -49,7 +49,7 @@ public class GrowthHubReportBuilder {
         var leaders = once(() -> advisor.leaders(day.minusDays(6), day, 5));
         var statuses = store.reportStatuses(week.id());
         for(var member:store.members()) {
-            if (statuses.containsKey(member.id())) continue;
+            if ("filippo".equals(member.id()) || statuses.containsKey(member.id())) continue;
             var evidence=new LinkedHashMap<String,Object>();
             String title,summary;
             try {
@@ -86,11 +86,6 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"rpm",()->growth.rank("RPM","VIDEO",from,day,10));
                         capture(evidence,"historicalRevenue",()->growth.historicalRevenue(day));
                         capture(evidence,"recentOptimizations",()->edits.reviewRecent(1,5,false));
-                    }
-                    case "filippo" -> {
-                        title="Copertine da migliorare";
-                        summary="Miniature dei video lunghi da migliorare sulla base di impressioni e percentuale di clic. I dati insufficienti non giustificano una sostituzione.";
-                        capture(evidence,"editorialDiscovery",discovery);
                     }
                     case "pietro" -> {
                         title="Quando pubblicare le storie";

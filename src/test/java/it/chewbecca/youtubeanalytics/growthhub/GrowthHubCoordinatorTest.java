@@ -38,13 +38,13 @@ class GrowthHubCoordinatorTest {
             hub.finishTest(run.id(),"MID",true,"0 candidati");
             assertThat(hub.claimTest("HISTORICAL")).containsEntry("claimed",true);
             hub.finishTest(run.id(),"HISTORICAL",true,"0 candidati");
-            assertThat(hub.claimTest("THUMBNAILS")).containsEntry("claimed",true);
-            hub.finishTest(run.id(),"THUMBNAILS",true,"0 candidati");
+            assertThat(hub.claimTest("THUMBNAILS")).containsEntry("claimed",false);
             assertThat(hub.claimTest("RESULTS")).containsEntry("claimed",true);
             hub.finishTest(run.id(),"RESULTS",true,"0 risultati");
             assertThat(hub.testStatus().steps()).noneMatch(s->java.util.Set.of("QUEUED","WAITING_RUNNER","RUNNING").contains(s.state()));
             org.mockito.Mockito.verify(store).repairOpenWeekCalendar(key);
-            var second=hub.requestTest("THUMBNAILS");
+            assertThatThrownBy(()->hub.requestTest("THUMBNAILS")).hasMessageContaining("Automazione sconosciuta");
+            var second=hub.requestTest("RESULTS");
             for(int i=0;i<200&&!"WAITING_RUNNER".equals(hub.testStatus().steps().get(1).state());i++)Thread.sleep(10);
             assertThatThrownBy(()->hub.cancelTest(run.id())).hasMessageContaining("Test non corrente");
             assertThat(hub.cancelTest(second.id()).steps().get(1).state()).isEqualTo("CANCELLED");
@@ -76,8 +76,8 @@ class GrowthHubCoordinatorTest {
         assertThat(GrowthHubCoordinator.supportsAction("filippo","COMMENT_REPLY")).isFalse();
         assertThat(GrowthHubCoordinator.supportsAction("nicola","MANUAL")).isFalse();
     }
-    @Test void thumbnailApprovalBelongsOnlyToFilippo() {
-        assertThat(GrowthHubCoordinator.supportsAction("filippo","VIDEO_THUMBNAIL")).isTrue();
+    @Test void thumbnailApprovalIsRetired() {
+        assertThat(GrowthHubCoordinator.supportsAction("filippo","VIDEO_THUMBNAIL")).isFalse();
         for(String member:java.util.List.of("simone","matteo-galli","matteo-segalla","nicola","pietro"))
             assertThat(GrowthHubCoordinator.supportsAction(member,"VIDEO_THUMBNAIL")).isFalse();
     }
@@ -151,7 +151,7 @@ class GrowthHubCoordinatorTest {
         assertThat(execution).isEqualTo(OffsetDateTime.parse("2027-03-28T19:00:00+02:00"));
         assertThat(GrowthHubCoordinator.approvalExpiry(execution)).isEqualTo(OffsetDateTime.parse("2027-03-29T09:00:00+02:00"));
     }
-    @Test void thumbnailAndEditorialHaveSeparateExecutionWindows() {
+    @Test void onlyEditorialBatchRemains() {
         var schedule=new Schedule(1, LocalTime.of(9,10), LocalTime.of(19,0),true,1);
         var key=LocalDate.of(2026,12,14);
         var week=new GrowthHubStore.Week("week",key,GrowthHubCoordinator.scheduledAt(key,schedule),
@@ -159,19 +159,15 @@ class GrowthHubCoordinatorTest {
                 OffsetDateTime.parse("2027-01-14T09:00:00+01:00"));
         assertThat(GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_TITLE")).isEqualTo(OffsetDateTime.parse("2026-12-20T19:00:00+01:00"));
         assertThat(GrowthHubCoordinator.taskApprovalExpiry(week,"VIDEO_TITLE")).isEqualTo(OffsetDateTime.parse("2026-12-21T09:00:00+01:00"));
-        assertThat(GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_THUMBNAIL")).isEqualTo(OffsetDateTime.parse("2026-12-21T12:00:00+01:00"));
-        assertThat(GrowthHubCoordinator.taskApprovalExpiry(week,"VIDEO_THUMBNAIL")).isEqualTo(OffsetDateTime.parse("2026-12-22T09:00:00+01:00"));
-        assertThat(GrowthHubStore.proposalLimit("filippo")).isEqualTo(5);
+        assertThatThrownBy(()->GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_THUMBNAIL")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(GrowthHubStore.proposalLimit("filippo")).isZero();
         for(String member:java.util.List.of("simone","nicola","matteo-galli","matteo-segalla"))
             assertThat(GrowthHubStore.proposalLimit(member)).isEqualTo(15);
     }
-    @Test void quotaRetryDoesNotCrossEditorialAndThumbnailDays() {
+    @Test void quotaRetryUsesEditorialDay() {
         var editorial=OffsetDateTime.parse("2026-12-20T19:00:00+01:00");
-        var thumbnail=OffsetDateTime.parse("2026-12-21T12:00:00+01:00");
         assertThat(GrowthHubCoordinator.nextLaneRetry(editorial,OffsetDateTime.parse("2026-12-21T09:00:00+01:00"),"VIDEO_TITLE"))
                 .isEqualTo(OffsetDateTime.parse("2026-12-27T19:00:00+01:00"));
-        assertThat(GrowthHubCoordinator.nextLaneRetry(thumbnail,OffsetDateTime.parse("2026-12-22T09:00:00+01:00"),"VIDEO_THUMBNAIL"))
-                .isEqualTo(OffsetDateTime.parse("2026-12-28T12:00:00+01:00"));
     }
 
     @org.junit.jupiter.api.Test
@@ -182,21 +178,15 @@ class GrowthHubCoordinatorTest {
         var key=LocalDate.of(2026,12,14);
         var due=GrowthHubCoordinator.executionAt(key,schedule);
         assertThat(due).isEqualTo(OffsetDateTime.parse("2026-12-19T18:30:00+01:00"));
-        var thumb=GrowthHubCoordinator.followingSlot(due,schedule.thumbnailDay(),schedule.thumbnailTime());
-        assertThat(thumb).isEqualTo(OffsetDateTime.parse("2026-12-22T13:00:00+01:00"));
         var week=new GrowthHubStore.Week("week",key,GrowthHubCoordinator.scheduledAt(key,schedule),due,"READY","channel",due.plusDays(28),
-                GrowthHubCoordinator.followingSlot(due,schedule.editorialExpiryDay(),schedule.editorialExpiryTime()),
-                thumb,GrowthHubCoordinator.followingSlot(thumb,schedule.thumbnailExpiryDay(),schedule.thumbnailExpiryTime()));
-        assertThat(GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_THUMBNAIL")).isEqualTo(thumb);
-        assertThat(GrowthHubCoordinator.taskApprovalExpiry(week,"VIDEO_THUMBNAIL")).isEqualTo(OffsetDateTime.parse("2026-12-23T08:00:00+01:00"));
+                GrowthHubCoordinator.followingSlot(due,schedule.editorialExpiryDay(),schedule.editorialExpiryTime()),null,null);
         assertThat(GrowthHubCoordinator.taskApprovalExpiry(week,"VIDEO_TITLE")).isEqualTo(OffsetDateTime.parse("2026-12-20T10:00:00+01:00"));
-        assertThat(GrowthHubCoordinator.nextLaneRetry(thumb,thumb.plusDays(1),"VIDEO_THUMBNAIL")).isEqualTo(thumb.plusWeeks(1));
     }
 
     @org.junit.jupiter.api.Test
-    void adminCalendarRejectsSharedPublicationDay() {
+    void adminCalendarIgnoresRetiredThumbnailDay() {
         var schedule=new Schedule(1,LocalTime.of(9,10),LocalTime.of(18,30),true,1,
                 7,1,LocalTime.of(9,0),7,LocalTime.NOON,2,LocalTime.of(9,0));
-        assertThat(GrowthHubCoordinator.validSchedule(schedule)).isFalse();
+        assertThat(GrowthHubCoordinator.validSchedule(schedule)).isTrue();
     }
 }

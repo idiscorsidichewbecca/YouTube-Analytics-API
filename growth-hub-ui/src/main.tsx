@@ -6,8 +6,9 @@ type Member = {id:string;name:string;responsibility:string;active:boolean};
 type Report = {id:string;weekId:string;status:string;title:string;summary:string;evidence:Record<string,unknown>};
 type Feedback = {approvalStatus:string;executionStatus:string;label:string;message:string;attentionRequired:boolean};
 type Task = {id:string;weekId:string;kind:string;targetId:string;title:string;reason:string;beforeText:string|null;afterText:string|null;sourceChoice?:string|null;status:string;revision:number;createdAt:string;expiresAt:string;executionDueAt:string|null;executionRetryAt?:string|null;decidedAt:string|null;completedAt:string|null;feedback:Feedback};
-type Overview = {member:Member;reports:Report[];tasks:Task[];activeCount:number;limit:number;channelScore?:ChannelRating;socialDashboard?:SocialDashboard};
-type Schedule = {day:number;reportTime:string;executionTime:string;enabled:boolean;revision:number;executionDay:number;editorialExpiryDay:number;editorialExpiryTime:string;thumbnailDay:number;thumbnailTime:string;thumbnailExpiryDay:number;thumbnailExpiryTime:string};
+type Slot = {id:string;day:number;time:string;title:string;detail:string};
+type Overview = {member:Member;agenda:Slot[];schedulingAllowed:boolean;reports:Report[];tasks:Task[];activeCount:number;limit:number;channelScore?:ChannelRating;socialDashboard?:SocialDashboard};
+type Schedule = {day:number;reportTime:string;executionTime:string;enabled:boolean;revision:number;executionDay:number;editorialExpiryDay:number;editorialExpiryTime:string};
 type AutomationHealth = {
  job:'REPORT'|'EXECUTION'|'DISCOVERY';
  consecutiveFailures:number;
@@ -68,7 +69,7 @@ const formats={
 const formatDate=(s?:string|null)=>{if(!s)return '—';const date=new Date(s);return Number.isNaN(date.getTime())?'—':formats.dateTime.format(date)};
 const isRelaunch=(task:Task)=>task.kind==='VIDEO_DESCRIPTION'&&task.reason.startsWith('Rilancio del catalogo.');
 const nameInitials=(s:string)=>s.split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase();
-const kindLabel=(t:Task)=>isRelaunch(t)?'Rilancio YouTube':(({MANUAL:'Attività manuale',VIDEO_TITLE:'Titolo YouTube',VIDEO_THUMBNAIL:'Copertina YouTube',VIDEO_DESCRIPTION:'Descrizione YouTube',COMMENT_REPLY:'Commenti YouTube',IG_COMMENT_REPLY:'Risposta Instagram',IG_COMMENT_HIDE:'Nascondi commento Instagram',IG_CAPTION_EDIT:'Caption Reel in coda',PLAYLIST_CREATE:'Nuova playlist',PLAYLIST_ADD:'Aggiunta a playlist',PLAYLIST_MOVE:'Ordine playlist',LOCALIZATION_ADD:'Titolo e descrizione tradotti',CAPTION_ADD:'Sottotitoli tradotti'} as Record<string,string>)[t.kind]||'Attività');
+const kindLabel=(t:Task)=>isRelaunch(t)?'Rilancio YouTube':(({MANUAL:'Attività manuale',VIDEO_TITLE:'Titolo YouTube',VIDEO_DESCRIPTION:'Descrizione YouTube',COMMENT_REPLY:'Commenti YouTube',IG_COMMENT_REPLY:'Risposta Instagram',IG_COMMENT_HIDE:'Nascondi commento Instagram',IG_CAPTION_EDIT:'Caption Reel in coda',PLAYLIST_CREATE:'Nuova playlist',PLAYLIST_ADD:'Aggiunta a playlist',PLAYLIST_MOVE:'Ordine playlist',LOCALIZATION_ADD:'Titolo e descrizione tradotti',CAPTION_ADD:'Sottotitoli tradotti'} as Record<string,string>)[t.kind]||'Attività');
 const state=(t:Task)=>t.feedback?.executionStatus||t.status;
 const expired=(t:Task)=>!!t.expiresAt&&Date.parse(t.expiresAt)<=Date.now();
 const pending=(t:Task)=>t.status==='PENDING'&&!expired(t);
@@ -98,7 +99,7 @@ async function api<T>(url:string,session:Session,method='GET',body?:unknown,sign
 }
 type AdminTestStep={job:string;state:string;detail:string;startedAt:string|null;finishedAt:string|null};
 type AdminTestRun={id:string|null;weekId:string|null;steps:AdminTestStep[];createdAt:string|null};
-const testJobs=[['REPORT','Report e verifica settimana'],['RECENT','Video ultimi 28 giorni'],['MID','Video da 28 giorni a 4 mesi'],['HISTORICAL','Rilancio storico'],['THUMBNAILS','Copertine Filippo'],['RESULTS','Risultati Growth Hub']] as const;
+const testJobs=[['REPORT','Report e verifica settimana'],['RECENT','Video ultimi 28 giorni'],['MID','Video da 28 giorni a 4 mesi'],['HISTORICAL','Rilancio storico'],['RESULTS','Risultati Growth Hub']] as const;
 const testStates:Record<string,string>={QUEUED:'In coda',WAITING_RUNNER:'In attesa di ChatGPT',RUNNING:'In esecuzione',REUSED:'Report riutilizzato',SUCCEEDED:'Completato',FAILED:'Fallito',BLOCKED:'Bloccato',EXPIRED:'Scaduto',CANCELLED:'Annullato'};
 // Schedule the next request only after the previous one finishes.
 function pollVisible(delay:number,refresh:(signal:AbortSignal)=>Promise<void>,immediate=true){
@@ -246,8 +247,6 @@ function App(){
  const [tab,setTab]=useState<Tab>('tasks'),[filter,setFilter]=useState<'all'|'pending'|'ongoing'>('all');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[toast,setToast]=useState('');
  const [selected,setSelected]=useState<Task|null>(null),[confirm,setConfirm]=useState<'APPROVED'|'REJECTED'|'DONE'|null>(null);
- const [coverChoice,setCoverChoice]=useState<string|null>(null);
- useEffect(()=>{setCoverChoice(null)},[selected?.id]);
  const [accounts,setAccounts]=useState<LoginProfile[]>([]),[resetting,setResetting]=useState<LoginProfile|null>(null),[resetValue,setResetValue]=useState('');
  const runId=useRef(0);
  const timer=useRef<number|undefined>(undefined);
@@ -274,7 +273,7 @@ function App(){
       element.animate([{opacity:.55,transform:'translateY(12px)'},{opacity:1,transform:'translateY(0)'}],{duration:320,easing:'cubic-bezier(.2,.8,.2,1)'});
    }
   },{threshold:.12});
-  root.querySelectorAll<HTMLElement>('.task-card,.outcome-report,.story-day,.cover-card,.panel').forEach(element=>{
+  root.querySelectorAll<HTMLElement>('.task-card,.outcome-report,.story-day,.panel').forEach(element=>{
    if(element.dataset.revealed)return;
    if(element.getBoundingClientRect().top<window.innerHeight)element.dataset.revealed='true';
    else observer.observe(element);
@@ -379,7 +378,7 @@ function App(){
   if(!session||session.mode!=='member'||!selected||!confirm)return;
   setBusy(true);setError('');
   try{
-   await api('/growth-hub/tasks/'+encodeURIComponent(selected.id)+'/decision',session,'POST',{revision:selected.revision,decision:confirm,choice:selected.kind==='VIDEO_THUMBNAIL'&&confirm==='APPROVED'?coverChoice:undefined});
+   await api('/growth-hub/tasks/'+encodeURIComponent(selected.id)+'/decision',session,'POST',{revision:selected.revision,decision:confirm});
    notify(confirm==='REJECTED'?'Proposta scartata.':confirm==='DONE'?'Attività completata.':'Proposta approvata.');
    setConfirm(null);setSelected(null);await load(session,profile,false);
   }catch(e){setError(e instanceof Error?e.message:'Operazione non riuscita');setConfirm(null)}
@@ -424,8 +423,8 @@ function App(){
  if(initial)return <main className="login-page"><LoginBrand/><section className="login-box"><h2>Cambia password</h2><form onSubmit={changeInitial}><label>Nuova password<input type="password" autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)} minLength={14} required/></label><label>Conferma password<input type="password" autoComplete="new-password" value={passwordAgain} onChange={e=>setPasswordAgain(e.target.value)} minLength={14} required/></label>{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy}>{busy?'Salvataggio…':'Salva ed entra'}</button><button type="button" className="secondary full" onClick={logout}>Torna al login</button></form></section></main>;
  if(!session||!data)return <main className="login-page"><LoginBrand/><section className="login-box"><h2>{legacy?'Configurazione iniziale':firstMode?'Crea la tua password':'Accedi'}</h2>{(legacy||firstMode)&&<p className="muted">{legacy?'Usa le credenziali dell’amministratore esistente di Chewbecca Studio per configurare gli accessi.':firstMode?'Usa il tuo invito personale e scegli la password.':''}</p>}<form onSubmit={login} style={{marginTop:20}}><label>Nome utente<input autoComplete="username" autoCapitalize="none" spellCheck={false} value={user} onChange={e=>setUser(e.target.value)} required/></label>{firstMode&&!legacy&&<label>Link o codice di invito<input placeholder="Incolla il tuo invito" autoComplete="off" autoCapitalize="none" spellCheck={false} value={inviteCode} onChange={e=>setInviteCode(e.target.value)} required/></label>}<label>{firstMode&&!legacy?'Scegli password':'Password'}<input type="password" autoComplete={firstMode&&!legacy?'new-password':'current-password'} value={password} onChange={e=>setPassword(e.target.value)} required minLength={firstMode&&!legacy?14:undefined}/></label>{firstMode&&!legacy&&<label>Conferma password<input type="password" autoComplete="new-password" value={passwordAgain} onChange={e=>setPasswordAgain(e.target.value)} required minLength={14}/></label>}{error&&<div className="error" role="alert">{error}</div>}<button className="primary full" disabled={busy} aria-busy={busy}>{busy&&<span className="loading-spinner" aria-hidden="true"/>}{busy?'Accesso in corso…':legacy?'Configura gli accessi':firstMode?'Crea password ed entra':'Accedi'} <Icon name="arrow"/></button></form>{!legacy&&<button className="text-button" onClick={()=>{setFirstMode(!firstMode);setError('');setPassword('');setPasswordAgain('');setInviteCode('')}}>{firstMode?'Hai già una password? Accedi':'Primo accesso? Crea password'}</button>}<button className="text-button" onClick={()=>{setLegacy(!legacy);setFirstMode(false);setError('');setUser('');setPassword('');setInviteCode('')}}>{legacy?'Torna al login':'Configurazione iniziale amministratore'}</button></section></main>;
  const storyProfile=data.member.id==='pietro';
- const coverProfile=data.member.id==='filippo';
- const tasks=data.tasks.filter(t=>!storyProfile&&t.kind!=='MANUAL'&&(!coverProfile||t.kind==='VIDEO_THUMBNAIL'));
+ const quizProfile=data.member.id==='filippo';
+ const tasks=data.tasks.filter(t=>!storyProfile&&t.kind!=='MANUAL'&&!quizProfile&&t.kind!=='VIDEO_THUMBNAIL');
  const pendingTasks=tasks.filter(pending),ongoingTasks=tasks.filter(ongoing),finished=tasks.filter(t=>!pending(t)&&!ongoing(t));
  const visible=filter==='pending'?pendingTasks:filter==='ongoing'?ongoingTasks:[...pendingTasks,...ongoingTasks];
  const latest=data.reports[0];
@@ -436,6 +435,7 @@ function App(){
    {isAdmin&&<section className="profile-switch"><div className="switch-label"><Icon name="users" size={18}/><span>Vista amministratore · sola lettura</span></div><label className="sr-only" htmlFor="profile">Scegli un profilo</label><select id="profile" value={profile} disabled={busy} onChange={e=>{setSelected(null);setConfirm(null);setFilter('all');setTab('tasks');void load(session,e.target.value)}}>{members.map(m=><option key={m.id} value={m.id}>{m.name} — {m.responsibility}</option>)}</select></section>}
    <section className="greeting"><div><span className="eyebrow">{isAdmin?"Growth Hub · amministrazione":"Growth Hub · area personale"}</span><h1>{isAdmin?data.member.name:'Ciao, '+data.member.name.split(' ')[0]}</h1><p>{data.member.responsibility}</p></div><div className="avatar">{nameInitials(data.member.name)}</div></section>
    {error&&<div className="error" role="alert">{error}</div>}{busy&&<div className="loading" role="status"><span className="loading-spinner" aria-hidden="true"/>Aggiornamento in corso…</div>}
+   {tab==='tasks'&&<Agenda key={data.member.id} session={session} slots={data.agenda} enabled={data.schedulingAllowed}/>}
    <div className="tab-content" key={data.member.id+":"+tab} aria-busy={busy}>
    {tab==='channel'&&<><ChannelOverview rating={data.channelScore}/><InstagramRating rating={data.socialDashboard?.instagramScore}/><div className="social-navigation"><button className="report-action" onClick={()=>{setTab('comparison');window.scrollTo(0,0)}}>Confronto Reel / Shorts <Icon name="arrow"/></button><button className="report-action" onClick={()=>{setTab('suggestions');window.scrollTo(0,0)}}>Suggerimenti YouTube <Icon name="arrow"/></button></div></>}
    {tab==='publications'&&['simone','filippo'].includes(data.member.id)&&<NewPublications data={data.socialDashboard} caption={data.member.id==='simone'}/>}
@@ -443,26 +443,26 @@ function App(){
    {tab==='suggestions'&&<YouTubeSuggestions data={data.socialDashboard} onBack={()=>setTab('channel')}/>}
    {storyProfile&&tab==='tasks'&&<StoryTiming report={latest}/>}
 
-   {!storyProfile&&!coverProfile&&tab==='tasks'&&<>
+   {!storyProfile&&!quizProfile&&tab==='tasks'&&<>
     <section className="hero-card inbox-summary"><div className="summary-title"><Icon name="clock" size={20}/><span>Da approvare</span></div><div className="hero-number"><strong>{pendingTasks.length}</strong><span>{pendingTasks.length===1?'modifica':'modifiche'}</span></div>{pendingTasks.length>0?<p className="summary-note">Le modifiche approvate vengono eseguite nel rispettivo batch programmato.</p>:<p className="summary-note">Nessuna decisione in sospeso.</p>}</section>
     <div className="quick-stats"><button onClick={()=>setFilter('ongoing')}><Icon name="clock"/><strong>{ongoingTasks.length}</strong><span>In programma</span></button><button onClick={()=>setTab('results')}><Icon name="check"/><strong>{finished.filter(t=>['COMPLETED','SUCCEEDED'].includes(state(t))).length}</strong><span>Completate</span></button><button onClick={()=>setTab('results')}><Icon name="warning"/><strong>{attention}</strong><span>Da verificare</span></button></div>
     <div className="section-title"><h2>Proposte</h2><small>{visible.length}</small></div><div className="chips">{([{id:'all',label:'Tutte'},{id:'pending',label:'Da approvare'},{id:'ongoing',label:'In programma'}] as const).map(f=><button key={f.id} aria-pressed={filter===f.id} className={filter===f.id?'active':''} onClick={()=>setFilter(f.id)}>{f.label}</button>)}</div>
     {visible.length? <div className="task-grid">{visible.map(t=><TaskCard key={t.id} t={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessuna modifica da approvare" message={latest?'Non ci sono modifiche automatiche in questa sezione.':'Il primo report sarà disponibile dopo l’esecuzione settimanale.'}/>}
    </>}
-   {coverProfile&&tab==='tasks'&&<CoverStudio pendingTasks={pendingTasks} ongoingTasks={ongoingTasks} onOpen={task=>{setSelected(task);setConfirm(null)}}/>}
-   {!storyProfile&&tab==='reports'&&<><div className="section-title"><h2>Responso delle modifiche</h2></div><p className="muted">Solo interventi realmente applicati. Primo confronto dopo 7 giorni di dati; aggiornamenti ogni due giorni.</p>{tasks.some(t=>t.status==='APPLIED')?<div className="outcome-list">{tasks.filter(t=>t.status==='APPLIED').sort((a,b)=>Date.parse(b.completedAt||'')-Date.parse(a.completedAt||'')).map(t=><OutcomeReport key={t.id} task={t} report={data.reports.find(r=>r.weekId===t.weekId)} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="chart" title="Nessun intervento da valutare" message="Il report nasce dopo l’applicazione effettiva di una modifica. Le proposte non approvate o ancora in programma non generano risultati."/>}{coverProfile&&<CoverAdvisor report={data.reports.find(r=>!!r.evidence?.thumbnailCandidates)||latest}/>}</>}
-   {!storyProfile&&tab==='results'&&<><div className="section-title"><h2>{coverProfile?'Esiti delle copertine':'Risultati'}</h2><small>{finished.length}</small></div><p className="muted">Esiti operativi del batch: qui trovi le modifiche applicate e quelle non riuscite. Per capire se hanno funzionato, apri Report.</p>{finished.length?<div className="task-grid">{finished.map(t=><ResultCard key={t.id} task={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessun esito ancora" message="Dopo l’esecuzione, vedrai qui ogni risultato con la relativa spiegazione."/>}</>}
-   {tab==='settings'&&isAdmin&&config&&<><div className="section-title"><h2>Amministrazione</h2></div><AutomationStatus status={config} busy={busy} onResume={resumeAutomation}/><AutomationTests session={session} status={config} setRun={updateTest}/><section className="panel schedule-panel"><div className="panel-heading"><Icon name="settings"/><h3>Pianificazione</h3></div><p className="muted">Orari italiani. Le nuove impostazioni valgono dalle prossime settimane; le proposte già pianificate conservano le scadenze originali. Le automazioni ChatGPT esterne non vengono riprogrammate da questo pannello.</p>{config.dryRun&&<div className="notice"><Icon name="warning" size={18}/> Modalità simulazione attiva: nessuna nuova modifica su YouTube.</div>}<form onSubmit={saveSchedule}><div className="schedule-group"><h4>Report settimanale</h4><p>Apertura della settimana e raccolta dei dati.</p><div className="two"><label>Giorno<select value={config.schedule.day} onChange={e=>setConfig({...config,schedule:{...config.schedule,day:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><label>Ora<input type="time" required value={config.schedule.reportTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,reportTime:e.target.value}})}/></label></div></div><div className="schedule-group"><h4>Esecuzione editoriale</h4><p>Pubblicazione delle modifiche approvate.</p><div className="two"><label>Giorno<select value={config.schedule.executionDay} onChange={e=>setConfig({...config,schedule:{...config.schedule,executionDay:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><label>Ora<input type="time" required value={config.schedule.executionTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,executionTime:e.target.value}})}/></label></div></div><div className="schedule-group"><h4>Scadenza editoriale</h4><p>Chiusura delle proposte non approvate.</p><div className="two"><label>Giorno<select value={config.schedule.editorialExpiryDay} onChange={e=>setConfig({...config,schedule:{...config.schedule,editorialExpiryDay:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><label>Ora<input type="time" required value={config.schedule.editorialExpiryTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,editorialExpiryTime:e.target.value}})}/></label></div></div><div className="schedule-group"><h4>Pubblicazione copertine</h4><p>Batch indipendente dedicato a Filippo.</p><div className="two"><label>Giorno<select value={config.schedule.thumbnailDay} onChange={e=>setConfig({...config,schedule:{...config.schedule,thumbnailDay:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><label>Ora<input type="time" required value={config.schedule.thumbnailTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,thumbnailTime:e.target.value}})}/></label></div></div><div className="schedule-group"><h4>Scadenza copertine</h4><p>Eliminazione delle proposte grafiche scadute.</p><div className="two"><label>Giorno<select value={config.schedule.thumbnailExpiryDay} onChange={e=>setConfig({...config,schedule:{...config.schedule,thumbnailExpiryDay:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><label>Ora<input type="time" required value={config.schedule.thumbnailExpiryTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,thumbnailExpiryTime:e.target.value}})}/></label></div></div><label className="toggle"><div><strong>Automazione settimanale</strong><span>{config.automationHealth.some(job=>job.blockedAt)?'Bloccata dopo errori':config.schedule.enabled?'Attiva':'In pausa'}</span></div><input type="checkbox" checked={config.schedule.enabled} onChange={e=>setConfig({...config,schedule:{...config.schedule,enabled:e.target.checked}})}/></label><button className="primary full" disabled={busy}>Salva impostazioni</button></form></section><section className="panel"><div className="panel-heading"><Icon name="users"/><h3>Accessi del team</h3></div><p className="muted">Genera un invito personale per ogni account non configurato. La persona sceglierà la propria password al primo accesso.</p>{accounts.filter(a=>a.username!=='admin'||session.legacy).map(a=><div key={a.username} className="member-row"><div className="small-avatar">{nameInitials(members.find(m=>m.id===a.memberId)?.name||'Admin')}</div><div className="member-info"><strong>{members.find(m=>m.id===a.memberId)?.name||'Amministratore'}</strong><small>{a.username} · {a.configured?(a.mustChangePassword?'Primo accesso da completare':'Accesso configurato'):'Da configurare'}</small><div className="member-actions">{!a.configured?<button disabled={busy} onClick={()=>void createInvite(a)}>Genera invito</button>:<button disabled={busy} onClick={()=>{setResetting(a);setResetValue('')}}>Reimposta password</button>}{a.configured&&a.username!=='admin'&&<button disabled={busy} onClick={()=>void revoke(a)}>Disattiva</button>}</div></div></div>)}{issuedInvite&&<div className="code-box"><strong>Invito per {issuedInvite.username}</strong><p className="muted">Valido fino al {formatDate(issuedInvite.expiresAt)}. Invia il link privatamente.</p><button className="primary full" onClick={()=>{const url=location.origin+'/hub/index.html#'+new URLSearchParams({user:issuedInvite.username,invite:issuedInvite.code}).toString();void navigator.clipboard.writeText(url).then(()=>notify('Link copiato.')).catch(()=>notify('Copia il codice manualmente.'))}}> <Icon name="copy"/> Copia link di invito</button><code>{issuedInvite.code}</code><button className="text-button" onClick={()=>setIssuedInvite(null)}>Chiudi invito</button></div>}{resetting&&<form className="code-box" onSubmit={provision}><strong>Password per {resetting.username}</strong><label>Password temporanea<input type="password" autoComplete="new-password" minLength={12} value={resetValue} onChange={e=>setResetValue(e.target.value)} required/></label><button className="primary full" disabled={busy}>Salva password</button><button className="text-button" type="button" onClick={()=>{setResetting(null);setResetValue('')}}>Annulla</button></form>}</section></>}
+   {quizProfile&&tab==='tasks'&&(isAdmin?<Empty icon="lock" title="Quiz Star Wars" message="Solo Filippo può leggere le domande dal suo account."/>:<WeeklyQuiz session={session} refresh={data} notify={notify}/>)}
+   {!storyProfile&&!quizProfile&&tab==='reports'&&<><div className="section-title"><h2>Responso delle modifiche</h2></div><p className="muted">Solo interventi realmente applicati. Primo confronto dopo 7 giorni di dati; aggiornamenti il lunedì alle 18:30.</p>{tasks.some(t=>t.status==='APPLIED')?<div className="outcome-list">{tasks.filter(t=>t.status==='APPLIED').sort((a,b)=>Date.parse(b.completedAt||'')-Date.parse(a.completedAt||'')).map(t=><OutcomeReport key={t.id} task={t} report={data.reports.find(r=>r.weekId===t.weekId)} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="chart" title="Nessun intervento da valutare" message="Il report nasce dopo l’applicazione effettiva di una modifica. Le proposte non approvate o ancora in programma non generano risultati."/>}</>}
+   {!storyProfile&&!quizProfile&&tab==='results'&&<><div className="section-title"><h2>Risultati</h2><small>{finished.length}</small></div><p className="muted">Esiti operativi del batch: qui trovi le modifiche applicate e quelle non riuscite. Per capire se hanno funzionato, apri Report.</p>{finished.length?<div className="task-grid">{finished.map(t=><ResultCard key={t.id} task={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessun esito ancora" message="Dopo l’esecuzione, vedrai qui ogni risultato con la relativa spiegazione."/>}</>}
+   {tab==='settings'&&isAdmin&&config&&<><div className="section-title"><h2>Amministrazione</h2></div><AutomationStatus status={config} busy={busy} onResume={resumeAutomation}/><AutomationTests session={session} status={config} setRun={updateTest}/><section className="panel schedule-panel"><div className="panel-heading"><Icon name="settings"/><h3>Pianificazione</h3></div><p className="muted">Orari italiani. Le nuove impostazioni valgono dalle prossime settimane; le proposte già pianificate conservano le scadenze originali. Le automazioni ChatGPT esterne non vengono riprogrammate da questo pannello.</p>{config.dryRun&&<div className="notice"><Icon name="warning" size={18}/> Modalità simulazione attiva: nessuna nuova modifica su YouTube.</div>}<form onSubmit={saveSchedule}><div className="schedule-group"><h4>Report settimanale</h4><p>Apertura della settimana e raccolta dei dati.</p><div className="two"><label>Giorno<select value={config.schedule.day} onChange={e=>setConfig({...config,schedule:{...config.schedule,day:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><label>Ora<input type="time" required value={config.schedule.reportTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,reportTime:e.target.value}})}/></label></div></div><div className="schedule-group"><h4>Esecuzione editoriale</h4><p>Pubblicazione delle modifiche approvate.</p><div className="two"><label>Giorno<select value={config.schedule.executionDay} onChange={e=>setConfig({...config,schedule:{...config.schedule,executionDay:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><label>Ora<input type="time" required value={config.schedule.executionTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,executionTime:e.target.value}})}/></label></div></div><div className="schedule-group"><h4>Scadenza editoriale</h4><p>Chiusura delle proposte non approvate.</p><div className="two"><label>Giorno<select value={config.schedule.editorialExpiryDay} onChange={e=>setConfig({...config,schedule:{...config.schedule,editorialExpiryDay:Number(e.target.value)}})}>{['Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'].map((day,i)=><option value={i+1} key={day}>{day}</option>)}</select></label><label>Ora<input type="time" required value={config.schedule.editorialExpiryTime.slice(0,5)} onChange={e=>setConfig({...config,schedule:{...config.schedule,editorialExpiryTime:e.target.value}})}/></label></div></div><label className="toggle"><div><strong>Automazione settimanale</strong><span>{config.automationHealth.some(job=>job.blockedAt)?'Bloccata dopo errori':config.schedule.enabled?'Attiva':'In pausa'}</span></div><input type="checkbox" checked={config.schedule.enabled} onChange={e=>setConfig({...config,schedule:{...config.schedule,enabled:e.target.checked}})}/></label><button className="primary full" disabled={busy}>Salva impostazioni</button></form></section><section className="panel"><div className="panel-heading"><Icon name="users"/><h3>Accessi del team</h3></div><p className="muted">Genera un invito personale per ogni account non configurato. La persona sceglierà la propria password al primo accesso.</p>{accounts.filter(a=>a.username!=='admin'||session.legacy).map(a=><div key={a.username} className="member-row"><div className="small-avatar">{nameInitials(members.find(m=>m.id===a.memberId)?.name||'Admin')}</div><div className="member-info"><strong>{members.find(m=>m.id===a.memberId)?.name||'Amministratore'}</strong><small>{a.username} · {a.configured?(a.mustChangePassword?'Primo accesso da completare':'Accesso configurato'):'Da configurare'}</small><div className="member-actions">{!a.configured?<button disabled={busy} onClick={()=>void createInvite(a)}>Genera invito</button>:<button disabled={busy} onClick={()=>{setResetting(a);setResetValue('')}}>Reimposta password</button>}{a.configured&&a.username!=='admin'&&<button disabled={busy} onClick={()=>void revoke(a)}>Disattiva</button>}</div></div></div>)}{issuedInvite&&<div className="code-box"><strong>Invito per {issuedInvite.username}</strong><p className="muted">Valido fino al {formatDate(issuedInvite.expiresAt)}. Invia il link privatamente.</p><button className="primary full" onClick={()=>{const url=location.origin+'/hub/index.html#'+new URLSearchParams({user:issuedInvite.username,invite:issuedInvite.code}).toString();void navigator.clipboard.writeText(url).then(()=>notify('Link copiato.')).catch(()=>notify('Copia il codice manualmente.'))}}> <Icon name="copy"/> Copia link di invito</button><code>{issuedInvite.code}</code><button className="text-button" onClick={()=>setIssuedInvite(null)}>Chiudi invito</button></div>}{resetting&&<form className="code-box" onSubmit={provision}><strong>Password per {resetting.username}</strong><label>Password temporanea<input type="password" autoComplete="new-password" minLength={12} value={resetValue} onChange={e=>setResetValue(e.target.value)} required/></label><button className="primary full" disabled={busy}>Salva password</button><button className="text-button" type="button" onClick={()=>{setResetting(null);setResetValue('')}}>Annulla</button></form>}</section></>}
    </div>
    
   </main>
   <HubNavigation tab={tab} pendingCount={pendingTasks.length} attention={attention}
-   story={storyProfile} cover={coverProfile} publications={['simone','filippo'].includes(data.member.id)}
+   story={storyProfile} quiz={quizProfile} publications={['simone','filippo'].includes(data.member.id)}
    admin={isAdmin} blocked={!!config?.automationHealth.some(job=>job.blockedAt)}
    onChange={next=>{setTab(next);window.scrollTo({top:0,behavior:'auto'});setSelected(null);setConfirm(null);setError('')}}/>
   {selected&&<div className="overlay" onClick={()=>{if(!busy){setSelected(null);setConfirm(null)}}}>
    <section role="dialog" aria-modal="true" aria-labelledby="task-dialog-title" tabIndex={-1}
-    className={'sheet task-sheet'+(selected.kind==='VIDEO_THUMBNAIL'?' cover-sheet':'')} onClick={e=>e.stopPropagation()}>
+    className="sheet task-sheet" onClick={e=>e.stopPropagation()}>
     <div className="sheet-body">
      <header className="sheet-top"><span className="eyebrow">{kindLabel(selected)}</span>
       <button aria-label="Chiudi dettaglio" className="icon-btn" disabled={busy}
@@ -470,15 +470,13 @@ function App(){
      </header>
      <h2 id="task-dialog-title">{selected.title}</h2>
      <span className={'pill '+tone(selected)}>{selected.status==='PENDING'&&expired(selected)?'Scaduta':selected.feedback.label}</span>
-     {selected.kind==='VIDEO_THUMBNAIL'&&session.mode==='member'&&
-      <ThumbnailChoices task={selected} session={session} choice={coverChoice} onChoice={setCoverChoice} disabled={busy||!!confirm}/>}
      <div className="task-diff">
-      {selected.kind!=='VIDEO_THUMBNAIL'&&selected.beforeText!==null&&
+      {selected.beforeText!==null&&
        <div className="comparison">
         <small>{['COMMENT_REPLY','IG_COMMENT_REPLY','IG_COMMENT_HIDE'].includes(selected.kind)?'Commento originale':selected.kind==='VIDEO_TITLE'?'Titolo attuale':selected.kind==='VIDEO_DESCRIPTION'?'Descrizione attuale':'Situazione attuale'}</small>
         <p className="preserve">{selected.beforeText}</p>
        </div>}
-      {selected.kind!=='VIDEO_THUMBNAIL'&&selected.afterText!==null&&
+      {selected.afterText!==null&&
        <div className="comparison proposed">
         <small>{['COMMENT_REPLY','IG_COMMENT_REPLY'].includes(selected.kind)?'Risposta da pubblicare':selected.kind==='VIDEO_TITLE'?'Nuovo titolo':selected.kind==='VIDEO_DESCRIPTION'?'Nuova descrizione':'Modifica proposta'}</small>
         <p className="preserve">{selected.afterText}</p>
@@ -500,14 +498,14 @@ function App(){
     <footer className="sheet-footer">
      {isAdmin?<div className="notice">Solo il responsabile può approvare o scartare.</div>:confirm?
       <div className="confirmation">
-       <strong>{confirm==='REJECTED'?'Scartare questa proposta?':confirm==='DONE'?'Confermi il completamento?':selected.kind==='VIDEO_THUMBNAIL'?'Approvi la copertina '+coverChoice+'?':'Approvi questa modifica?'}</strong>
-       <p>{confirm==='REJECTED'?'La proposta verrà rimossa dalla coda.':selected.kind==='MANUAL'?'L’attività rimane manuale.':selected.kind==='VIDEO_THUMBNAIL'?'La variante scelta sarà caricata nel batch dedicato alle copertine. Le altre immagini vengono eliminate alla conferma; quella scelta dopo il caricamento riuscito.':'La modifica approvata verrà inviata nel prossimo batch attivo.'}</p>
+       <strong>{confirm==='REJECTED'?'Scartare questa proposta?':confirm==='DONE'?'Confermi il completamento?':'Approvi questa modifica?'}</strong>
+       <p>{confirm==='REJECTED'?'La proposta verrà rimossa dalla coda.':selected.kind==='MANUAL'?'L’attività rimane manuale.':'La modifica approvata verrà inviata nel prossimo batch attivo.'}</p>
        <div className="two"><button className="secondary" disabled={busy} onClick={()=>setConfirm(null)}>Annulla</button>
         <button className={confirm==='REJECTED'?'danger':'primary'} disabled={busy} onClick={()=>void decide()}>{busy?'Attendi…':'Conferma'}</button></div>
       </div>:pending(selected)?<div className="two">
        <button className="secondary" onClick={()=>setConfirm('REJECTED')}>Scarta</button>
-       <button className="primary" disabled={selected.kind==='VIDEO_THUMBNAIL'&&!coverChoice} onClick={()=>setConfirm('APPROVED')}>
-        <Icon name="check" size={17}/>{selected.kind==='VIDEO_THUMBNAIL'?'Approva '+(coverChoice||'alternativa'):'Approva'}
+       <button className="primary" onClick={()=>setConfirm('APPROVED')}>
+        <Icon name="check" size={17}/>Approva
        </button>
       </div>:selected.status==='APPROVED'&&selected.kind==='MANUAL'&&!expired(selected)?<div className="two">
        <button className="secondary" onClick={()=>setConfirm('REJECTED')}>Scarta</button>
@@ -521,8 +519,8 @@ function App(){
   {toast&&<div className="toast" role="status"><Icon name="check"/>{toast}</div>}
  </div>
 }
-function HubNavigation({tab,pendingCount,attention,story,cover,publications,admin,blocked,onChange}:{
- tab:Tab;pendingCount:number;attention:number;story:boolean;cover:boolean;publications:boolean;
+function HubNavigation({tab,pendingCount,attention,story,quiz,publications,admin,blocked,onChange}:{
+ tab:Tab;pendingCount:number;attention:number;story:boolean;quiz:boolean;publications:boolean;
  admin:boolean;blocked:boolean;onChange:(tab:Tab)=>void;
 }){
  const [expanded,setExpanded]=useState(false);
@@ -534,8 +532,8 @@ function HubNavigation({tab,pendingCount,attention,story,cover,publications,admi
   return ()=>document.removeEventListener('keydown',close);
  },[expanded]);
  const tabs:{id:Tab;icon:string;label:string;primary?:boolean}[]=[
-  {id:'tasks',icon:story?'clock':cover?'film':'home',label:story?'Storie':cover?'Copertine':'Proposte',primary:true},
-  ...(!story?[{id:'results' as const,icon:'check',label:'Esiti',primary:true},{id:'reports' as const,icon:'chart',label:'Report'}]:[]),
+  {id:'tasks',icon:story?'clock':quiz?'spark':'home',label:story?'Storie':quiz?'Quiz':'Proposte',primary:true},
+  ...(!story&&!quiz?[{id:'results' as const,icon:'check',label:'Esiti',primary:true},{id:'reports' as const,icon:'chart',label:'Report'}]:[]),
   ...(publications?[{id:'publications' as const,icon:'film',label:'Nuove uscite'}]:[]),
   {id:'channel',icon:'channel',label:'Canale',primary:true},
   ...(admin?[{id:'settings' as const,icon:'settings',label:'Admin'}]:[])
@@ -572,116 +570,6 @@ function Empty({icon,title,message}:{icon:string;title:string;message:string}){r
 type StorySlot={kind:string;time:string;samples:number;medianReach:number|null;confidence:string;basis:string};
 type StoryDay={date:string;weekday:string;slots:StorySlot[];note:string};
 type Timing={status?:string;sampleCount?:number;days?:StoryDay[];note?:string;explorationHours?:string[]};
-type CoverRow={videoId?:string;title?:string;video?:{videoId?:string;title?:string};firstWeekImpressions?:number|null;firstWeekCtr?:number|null;benchmarkCtrMedian?:number|null;peerCount?:number;recommendation?:string;reason?:string;recommendationType?:string;recentViews?:number|null;previousViews?:number|null;impressions?:number|null;ctr?:number|null;ctrAvailability?:string;from?:string;to?:string;previousFrom?:string;previousTo?:string;avgViewPercentage?:number|null;watchMinutes?:number|null;visualStatus?:string;confidence?:string;visualAnalysis?:string;issues?:{aspect:string;observation:string;impact:string}[];brief?:{headlineWhite?:string;headlineGold?:string;subject?:string;composition?:string;background?:string;remove?:string;preserve?:string};testPlan?:string;blockingReason?:string};
-type CoverEvidence={status?:string;candidates?:CoverRow[];observations?:CoverRow[];groups?:{cohort:string;items:CoverRow[]}[];auditCoverage?:number;shortlisted?:number;note?:string;from?:string;to?:string;updatedAt?:string};
-function CoverStudio({pendingTasks,ongoingTasks,onOpen}:{pendingTasks:Task[];ongoingTasks:Task[];onOpen:(task:Task)=>void}){
- function CoverQueue({title,tasks}:{title:string;tasks:Task[]}){
-  if(!tasks.length)return null;
-  return <section><div className="section-title"><h2>{title}</h2><small>{tasks.length}</small></div>
-   <div className="cover-queue">{tasks.map(task=><button type="button" className="cover-queue-card" key={task.id} onClick={()=>onOpen(task)}>
-    <img src={'https://i.ytimg.com/vi/'+encodeURIComponent(task.targetId)+'/hqdefault.jpg'} alt="" loading="lazy"/>
-    <div><h3>{task.title.replace(/^Copertina:\s*/,'')}</h3>
-     <p>{pending(task)?pendingThumbnailLetters(task.afterText).length+' '+(pendingThumbnailLetters(task.afterText).length===1?'variante':'varianti')+' da confrontare':task.feedback.label}</p>
-    </div><Icon name="arrow" size={18}/>
-   </button>)}</div>
-  </section>;
- }
- return <section className="cover-studio">
-  <div className="cover-studio-header">
-   <div><Icon name="film" size={23}/><h2>Studio copertine</h2><p>Fino a 5 video e 15 varianti a settimana. Scegli una copertina per video entro il batch dedicato; consulta le scadenze di ogni proposta.</p></div>
-   <div className="cover-studio-count"><strong>{pendingTasks.length}</strong><span>Da approvare</span></div>
-  </div>
-  <CoverQueue title="Da approvare" tasks={pendingTasks}/>
-  <CoverQueue title="In programma" tasks={ongoingTasks}/>
-  {!pendingTasks.length&&!ongoingTasks.length&&<Empty icon="film" title="Nessuna copertina in coda" message="Le proposte con le immagini compariranno qui dopo la prossima raccolta."/>}
- </section>;
-}
-function pendingThumbnailLetters(afterText:string|null):string[]{
- try{
-  const hashes=JSON.parse(afterText??'null');
-  if(Array.isArray(hashes)&&hashes.length===1)return ['C'];
-  if(hashes&&!Array.isArray(hashes)&&typeof hashes==='object')
-   return ['A','B','C'].filter(letter=>typeof hashes[letter]==='string'&&hashes[letter].length>0);
- }catch{/* Existing previews use three alternatives by default. */}
- return ['A','B','C'];
-}
-function ThumbnailChoices({task,session,choice,onChoice,disabled}:{task:Task;session:Session;choice:string|null;onChoice:(v:string)=>void;disabled:boolean}){
- const [images,setImages]=useState<Record<string,string>>({}),[error,setError]=useState(false),[loading,setLoading]=useState(true);
- const letters=task.status==='PENDING'?pendingThumbnailLetters(task.afterText):task.sourceChoice&&['APPROVED','EXECUTING','UNKNOWN','FAILED','DRY_RUN','STALE'].includes(task.status)?[task.sourceChoice]:[];
- const letterKey=letters.join('');
- const ready=!!letters.length&&letters.every(letter=>!!images[letter]);
- const featured=task.sourceChoice||choice||letters[0];
- useEffect(()=>{
-  let active=true;const urls:string[]=[];const abort=new AbortController();
-  setImages({});setError(false);setLoading(!!letterKey);
-  async function load(){
-   try{
-    const result:Record<string,string>={};
-    for(const letter of letterKey){
-     const response=await fetch('/growth-hub/tasks/'+encodeURIComponent(task.id)+'/thumbnail/'+letter,{headers:{'X-Growth-Token':session.header},cache:'no-store',credentials:'omit',signal:abort.signal});
-     if(!response.ok||!response.headers.get('content-type')?.includes('image/jpeg'))throw Error('Copertina non disponibile');
-     const url=URL.createObjectURL(await response.blob());
-     if(!active){URL.revokeObjectURL(url);return}urls.push(url);result[letter]=url;
-    }
-    if(active)setImages(result);
-   }catch{if(active)setError(true)}finally{if(active)setLoading(false)}
-  }
-  void load();return()=>{active=false;abort.abort();urls.forEach(URL.revokeObjectURL)};
- },[task.id,task.revision,session.header,letterKey]);
- return <div className="thumbnail-choice">
-  <div className="cover-compare">
-   <figure><figcaption>{task.status==='APPLIED'?'Copertina pubblicata':'Attuale su YouTube'}</figcaption>
-    <img className="cover-preview" src={'https://i.ytimg.com/vi/'+encodeURIComponent(task.targetId)+'/hqdefault.jpg'} alt="Miniatura attuale" loading="lazy"/></figure>
-   {featured&&images[featured]&&<figure className="cover-featured"><figcaption>Alternativa {featured}</figcaption>
-    <img className="cover-preview" src={images[featured]} alt={'Anteprima grande dell’alternativa '+featured}/></figure>}
-  </div>
-  {task.status==='APPLIED'?<p>Alternativa {task.sourceChoice} pubblicata. Le immagini temporanee sono state eliminate.</p>:null}
-  {loading?<p role="status" className="muted">Caricamento delle alternative…</p>:error?<p className="error">Non è stato possibile caricare le immagini. Riapri il dettaglio.</p>:null}
-  {task.status==='PENDING'&&ready?<h3>{letters.length===1?'Copertina proposta':'Scegli un’alternativa'}</h3>:null}
-  {task.status==='PENDING'&&<div className="thumbnail-options" role="group" aria-label="Alternative di copertina">{letters.map(letter=>images[letter]&&<button key={letter} type="button" className={'thumbnail-option '+(choice===letter?'chosen':'')} aria-pressed={choice===letter} disabled={disabled||!ready} onClick={()=>onChoice(letter)}>
-   <img src={images[letter]} alt=""/><span>Alternativa {letter}{choice===letter&&<Icon name="check" size={14}/>}</span></button>)}</div>}
- </div>
-}
-function CoverAdvisor({report}:{report?:Report}){
- const evidence=report?.evidence?.thumbnailCandidates as CoverEvidence|undefined;
- const groups=evidence?.groups||[{cohort:'RECENT',items:[...(evidence?.candidates||[]),...(evidence?.observations||[])]}];
- const count=groups.reduce((sum,g)=>sum+g.items.filter(r=>Boolean(r.recommendation)).length,0);
- const observed=groups.reduce((sum,g)=>sum+g.items.filter(r=>r.visualStatus==='OBSERVED').length,0);
- const [filter,setFilter]=useState('ALL');
- const num=(n:number|null|undefined)=>typeof n==='number'&&Number.isFinite(n)?formats.decimal.format(n):'—';
- const ctr=(n:number|null|undefined)=>typeof n==='number'&&Number.isFinite(n)?formats.percent.format(n):'—';
- const labels:Record<string,string>={OPTIMIZE:'Da migliorare',TEST:'Test consigliato',KEEP:'Mantieni',WAIT:'Attendi',NEW_REVIEW:'Nuovo video · da valutare',RELAUNCH_REVIEW:'Possibile rilancio'};
- const titles:Record<string,string>={NEW:'Appena pubblicati',RECENT:'Video recenti',EVERGREEN:'Video storici'};
- const tones:Record<string,string>={OPTIMIZE:'warn',KEEP:'good',WAIT:'neutral',TEST:'neutral'};
- const filtered=groups.map(g=>({...g,items:g.items.filter(r=>filter==='ALL'||(filter==='ACTION'?['OPTIMIZE','TEST','RELAUNCH_REVIEW'].includes(r.recommendationType||''):filter==='WAIT'?['WAIT','KEEP','NEW_REVIEW'].includes(r.recommendationType||''):r.visualStatus==='OBSERVED'))}));
- function Cover({item:r}:{item:CoverRow}){
-  const id=r.video?.videoId||r.videoId;
-  const title=r.video?.title||r.title||'Video del canale';
-  const valid=typeof id==='string'&&/^[A-Za-z0-9_-]{11}$/.test(id);
-  const delta=typeof r.recentViews==='number'&&typeof r.previousViews==='number'&&r.previousViews>0?(r.recentViews/r.previousViews-1)*100:null;
-  const gap=r.ctr!=null&&r.benchmarkCtrMedian!=null?(r.ctr-r.benchmarkCtrMedian)*100:null;
-  const b=r.brief;
-  const briefRows=[['Soggetto',b?.subject],['Composizione',b?.composition],['Sfondo e contrasto',b?.background],['Da eliminare',b?.remove],['Da conservare',b?.preserve]];
-  return <article className="panel cover-card cover-diagnostic">
-  {valid&&<figure className="cover-current"><img className="cover-preview" src={'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg'} alt={'Miniatura YouTube: '+title} loading="lazy"/><figcaption>Miniatura attuale su YouTube · può cambiare dopo l’analisi</figcaption></figure>}
-  <div className="cover-heading"><h3>{title}</h3><span className={'pill '+(tones[r.recommendationType||'']||'neutral')}>{labels[r.recommendationType||'']||'Da valutare'}</span></div>
-  <div className="cover-evidence-line"><span>{r.visualStatus==='OBSERVED'?'Miniatura esaminata':'Analisi visiva non verificata'}</span>{r.confidence&&<span>Confidenza: {({HIGH:'alta',MEDIUM:'media',LOW:'bassa'} as Record<string,string>)[r.confidence]||'non definita'}</span>}</div>
-  {r.from&&r.to&&<small>Periodo: {shortDate(r.from)} – {shortDate(r.to)}{r.previousFrom&&r.previousTo?' · confronto '+shortDate(r.previousFrom)+' – '+shortDate(r.previousTo):''}</small>}
-  <div className="cover-metrics"><div><small>Visualizzazioni</small><strong>{num(r.recentViews)}</strong><small>{delta===null?'Confronto assente':(delta>0?'+':'')+fmt(delta)+'% vs periodo precedente'}</small></div><div><small>Impressioni</small><strong>{num(r.impressions)}</strong><small>{r.impressions==null?'Non disponibili':'Periodo analizzato'}</small></div><div><small>CTR recente</small><strong>{ctr(r.ctr)}</strong><small>{gap===null?'Benchmark assente':(gap>0?'+':'')+fmt(gap)+' p.p. vs mediana'}</small></div><div><small>Visione media</small><strong>{r.avgViewPercentage==null?'—':num(r.avgViewPercentage)+'%'}</strong><small>Retention media</small></div><div><small>Tempo di visione</small><strong>{r.watchMinutes==null?'—':num(r.watchMinutes/60)+' h'}</strong><small>Periodo analizzato</small></div><div><small>CTR comparabile</small><strong>{ctr(r.benchmarkCtrMedian)}</strong><small>{r.peerCount?num(r.peerCount)+' video comparabili':'Campione assente'}</small></div></div>
-  {r.firstWeekImpressions!=null&&<small>Prima settimana (storico): {num(r.firstWeekImpressions)} impressioni · CTR {ctr(r.firstWeekCtr)}</small>}
-  <section className="cover-block"><h4>Perché intervenire</h4><p>{r.reason||'Dati insufficienti per una diagnosi.'}</p>{r.blockingReason&&<p className="cover-hold">{r.blockingReason}</p>}</section>
-  <section className="cover-block"><h4>Analisi della grafica</h4><p>{r.visualAnalysis||(r.visualStatus==='OBSERVED'?'Osservazione registrata.':'Non è stata verificata la miniatura effettiva: nessun difetto visivo attribuito.')}</p>{r.visualStatus==='OBSERVED'&&Array.isArray(r.issues)&&r.issues.map((issue,i)=><div className="cover-issue" key={i}><strong>{issue.aspect}</strong><p>{issue.observation}</p><small>Possibile effetto: {issue.impact}</small></div>)}</section>
-  {r.recommendation&&<section className="cover-block cover-recommendation"><h4>Indicazioni per Filippo</h4><p>{r.recommendation}</p>{b&&(b.headlineWhite||b.headlineGold)&&<div className="cover-headline"><small>Testo grafico suggerito</small><strong>{b.headlineWhite}</strong><strong className="cover-gold">{b.headlineGold}</strong></div>}{briefRows.filter(([,v])=>!!v).map(([label,v])=><div className="cover-brief-row" key={label}><small>{label}</small><p>{v}</p></div>)}</section>}
-  {r.testPlan&&<section className="cover-block"><h4>Come verificare il miglioramento</h4><p>{r.testPlan}</p></section>}
-  {valid&&<a className="cover-video-link" href={'https://www.youtube.com/watch?v='+id} target="_blank" rel="noopener noreferrer">Apri il video <Icon name="arrow" size={18}/></a>}</article>
- }
- return <section className="cover-advisor"><div className="hero-card"><h2>Analisi copertine</h2><p className="muted">Metriche e osservazioni sulle miniature del catalogo.</p><div className="hero-caption"><span>{count} consigli</span><span>{typeof evidence?.auditCoverage==='number'?evidence.auditCoverage+' video esaminati':'Dati parziali'}</span><span>{observed} miniature osservate</span></div>{evidence?.updatedAt&&<small>Ultima analisi: {formatDate(evidence.updatedAt)}</small>}</div>
- {evidence?.note&&<div className="notice"><Icon name="chart" size={18}/><span>{evidence.note}</span></div>}
- <div className="chips cover-filters" aria-label="Filtra consigli">{[['ALL','Tutti'],['ACTION','Da valutare'],['WAIT','Mantieni / attendi'],['OBSERVED','Viste']].map(([value,label])=><button key={value} aria-pressed={filter===value} className={filter===value?'active':''} onClick={()=>setFilter(value)}>{label}</button>)}</div>
- {filtered.filter(g=>g.items.length>0).map(g=><section key={g.cohort}><div className="section-title"><h2>{titles[g.cohort]||'Video'}</h2><small>{g.items.length}</small></div><div className="cover-list">{g.items.map((r,i)=><Cover key={r.video?.videoId||r.videoId||i} item={r}/>)}</div></section>)}
- {!filtered.some(g=>g.items.length>0)&&<Empty icon="film" title={count?'Nessun consiglio in questa categoria':'In attesa della prossima analisi'} message={count?'Cambia filtro per consultare le altre indicazioni.':'Le idee compariranno dopo la raccolta del venerdì.'}/>}
- <div className="notice"><Icon name="chart" size={18}/><span>CTR basso e calo delle visualizzazioni non dimostrano da soli che la copertina sia la causa. Nessuna immagine viene generata, approvata o pubblicata da questa sezione.</span></div></section>
-}
 function StoryTiming({report}:{report?:Report}){
  const timing=report?.evidence?.storyTiming as Timing|undefined;
  const fmtDay=(date:string)=>formats.storyDate.format(new Date(date+'T12:00:00+01:00'));
@@ -717,8 +605,8 @@ function InstagramRating({rating:r}:{rating?:InstagramScore}){
 }
 function NewPublications({data,caption}:{data?:SocialDashboard;caption:boolean}){
  return <section className="social-section"><div className="section-title"><h2>Nuove pubblicazioni</h2></div><p className="muted">Reel recenti · metriche cumulative alla data di rilevazione, non finestre di uguale età. {data?.updatedAt?formatDate(data.updatedAt):''}</p>
- {data?.publications?.length?data.publications.map(r=><article className="panel social-publication" key={r.mediaId}><h3>{r.title||'Reel Instagram'}</h3><small>{formatDate(r.publishedAt)}</small><SocialMetrics data={r} instagram/>{r.analysis&&<><h4>Analisi editoriale</h4><p>{r.analysis}</p></>}{r.graphicAdvice&&<><h4>Indicazioni grafiche per Filippo</h4><p>{r.graphicAdvice}</p></>}{safeIgLink(r.permalink)&&<a className="cover-video-link" href={safeIgLink(r.permalink)!} target="_blank" rel="noopener noreferrer">Apri Reel <Icon name="arrow"/></a>}</article>):<Empty icon="film" title="Nessun Reel analizzato" message="La prossima raccolta caricherà i Reel pubblicati e le metriche restituite da Meta."/>}
- {caption&&<><div className="section-title"><h2>Caption dei Reel pubblicati</h2></div><p className="muted">Suggerimenti per Simone da applicare manualmente nell’app Instagram. Le caption della coda futura modificabili compariranno invece tra le proposte da approvare.</p>{(data?.captionAdvice||[]).map(r=><article key={r.mediaId} className="panel"><h3>{r.title}</h3><p>{r.reason}</p><div className="comparison"><small>Attuale</small><p>{r.before||'Nessuna caption'}</p></div><div className="comparison proposed"><small>Suggerita</small><p>{r.after}</p></div>{safeIgLink(r.permalink)&&<a className="cover-video-link" href={safeIgLink(r.permalink)!} target="_blank" rel="noopener noreferrer">Apri Reel <Icon name="arrow"/></a>}</article>)}</>}
+ {data?.publications?.length?data.publications.map(r=><article className="panel social-publication" key={r.mediaId}><h3>{r.title||'Reel Instagram'}</h3><small>{formatDate(r.publishedAt)}</small><SocialMetrics data={r} instagram/>{r.analysis&&<><h4>Analisi editoriale</h4><p>{r.analysis}</p></>}{r.graphicAdvice&&<><h4>Indicazioni grafiche per Filippo</h4><p>{r.graphicAdvice}</p></>}{safeIgLink(r.permalink)&&<a className="quiz-video-link" href={safeIgLink(r.permalink)!} target="_blank" rel="noopener noreferrer">Apri Reel <Icon name="arrow"/></a>}</article>):<Empty icon="film" title="Nessun Reel analizzato" message="La prossima raccolta caricherà i Reel pubblicati e le metriche restituite da Meta."/>}
+ {caption&&<><div className="section-title"><h2>Caption dei Reel pubblicati</h2></div><p className="muted">Suggerimenti per Simone da applicare manualmente nell’app Instagram. Le caption della coda futura modificabili compariranno invece tra le proposte da approvare.</p>{(data?.captionAdvice||[]).map(r=><article key={r.mediaId} className="panel"><h3>{r.title}</h3><p>{r.reason}</p><div className="comparison"><small>Attuale</small><p>{r.before||'Nessuna caption'}</p></div><div className="comparison proposed"><small>Suggerita</small><p>{r.after}</p></div>{safeIgLink(r.permalink)&&<a className="quiz-video-link" href={safeIgLink(r.permalink)!} target="_blank" rel="noopener noreferrer">Apri Reel <Icon name="arrow"/></a>}</article>)}</>}
  </section>
 }
 function SocialComparison({data,onBack}:{data?:SocialDashboard;onBack:()=>void}){
@@ -732,7 +620,7 @@ function YouTubeSuggestions({data,onBack}:{data?:SocialDashboard;onBack:()=>void
  <div className="section-title"><h2>Conversione per argomento</h2></div><p className="muted">{shortDate(s?.from)} – {shortDate(s?.to)} · iscritti acquisiti ogni 1.000 visualizzazioni.</p>
  {s?.topics?.length?<article className="panel">{s.topics.map((r,i)=><div className="social-topic" key={r.topic+i}><div><strong>{r.topic}</strong><small>{metricText(r.videoCount)} video · {metricText(r.views)} views · {metricText(r.subscribersGained)} iscritti acquisiti</small>{r.note&&<p>{r.note}</p>}</div><b>{metricText(r.subscribersPer1000)}</b></div>)}</article>:<Empty icon="chart" title="Conversione in attesa dei dati" message="Servono metriche per video e argomenti distinti; nessun valore stimato."/>}
  <div className="section-title"><h2>Evergreen in ripresa</h2></div><p className="muted">Video storici con aumento osservato dopo una modifica realmente applicata. Il responsabile è quello registrato nell’intervento.</p>
- {s?.evergreen?.length?s.evergreen.map(r=><article className="panel social-publication" key={r.taskId}><h3>{r.title}</h3><div className="social-score-row"><div><strong>{r.memberName}</strong><small>{r.kind} · {formatDate(r.appliedAt)}</small></div><span>{r.days} giorni</span></div><div className="social-compare"><div><small>Prima</small><strong>{metricText(r.beforeViews)}</strong><small>Views</small></div><div><small>Dopo</small><strong>{metricText(r.afterViews)}</strong><small>Views</small></div></div>{r.summary&&<p>{r.summary}</p>}{safeVideoLink(r.videoId)&&<a className="cover-video-link" href={safeVideoLink(r.videoId)!} target="_blank" rel="noopener noreferrer">Apri video <Icon name="arrow"/></a>}</article>):<Empty icon="chart" title="Nessuna ripresa attribuibile a un intervento registrato" message="I risultati compariranno quando esistono confronti maturi, non quando una proposta è soltanto approvata."/>}
+ {s?.evergreen?.length?s.evergreen.map(r=><article className="panel social-publication" key={r.taskId}><h3>{r.title}</h3><div className="social-score-row"><div><strong>{r.memberName}</strong><small>{r.kind} · {formatDate(r.appliedAt)}</small></div><span>{r.days} giorni</span></div><div className="social-compare"><div><small>Prima</small><strong>{metricText(r.beforeViews)}</strong><small>Views</small></div><div><small>Dopo</small><strong>{metricText(r.afterViews)}</strong><small>Views</small></div></div>{r.summary&&<p>{r.summary}</p>}{safeVideoLink(r.videoId)&&<a className="quiz-video-link" href={safeVideoLink(r.videoId)!} target="_blank" rel="noopener noreferrer">Apri video <Icon name="arrow"/></a>}</article>):<Empty icon="chart" title="Nessuna ripresa attribuibile a un intervento registrato" message="I risultati compariranno quando esistono confronti maturi, non quando una proposta è soltanto approvata."/>}
  </section>
 }
 type ChannelYear={from:string;to:string;views?:number|null;subscribers?:number|null;revenue?:number|null;watchMinutes?:number|null};
@@ -780,7 +668,7 @@ function OutcomeReport({task:t,report,onOpen}:{task:Task;report?:Report;onOpen:(
  return <article className="panel outcome-report">
  <span className="outcome-type">{comment?'Risposta pubblicata':ig?'Operazione Instagram':'Modifica pubblicata'}</span><h3>{t.title}</h3>
  <p className="report-period">Applicata: {formatDate(applied)}</p>
- <button className="report-action" onClick={onOpen}><div><strong>{t.kind==='VIDEO_THUMBNAIL'?'Vedi la modifica':'Vedi il testo prima e dopo'}</strong><small>{kindLabel(t)}</small></div><Icon name="arrow" size={18}/></button>
+ <button className="report-action" onClick={onOpen}><div><strong>Vedi il testo prima e dopo</strong><small>{kindLabel(t)}</small></div><Icon name="arrow" size={18}/></button>
  {operational?<><h4>Verifica dell’operazione</h4><p>{u?.summary||(ig?t.feedback.message:'Intervento accettato. Il prossimo controllo verificherà il risultato su YouTube.')}</p><small>Per questo intervento verifichiamo soprattutto l’esito concreto; non attribuiamo variazioni dell’intero canale a una singola modifica.</small></>:<>
  <div className="outcome-progress"><span className={'pill '+(observed(seven)?'good':'neutral')}>{observed(seven)?'Primo responso disponibile':elapsed!==null&&elapsed>=7?'In attesa dei dati YouTube':'In osservazione'}</span><small>{elapsed===null?'Data non disponibile':elapsed+' giorni dall’applicazione'}</small><div className="meter"><span style={{width:Math.min(100,(elapsed||0)/14*100)+'%'}}/></div></div>
  {section('Primo responso · 7 giorni',seven)||<p className="muted">Il primo report confronta sette giorni completi prima e dopo la pubblicazione, escluso il giorno della modifica. YouTube può rendere disponibili i dati con alcuni giorni di ritardo.</p>}
@@ -792,5 +680,124 @@ function OutcomeReport({task:t,report,onOpen}:{task:Task;report?:Report;onOpen:(
 }
 function ResultCard({task:t,onOpen}:{task:Task;onOpen:()=>void}){
  return <TaskCard t={t} onOpen={onOpen}/>
+}
+
+type QuizItem={question:string;options:string[];correct:'A'|'B'|'C'};
+type QuizWeek={week:string;expiresAt:string;items:QuizItem[]};
+function WeeklyQuiz({session,refresh,notify}:{session:Session;refresh:Overview;notify:(msg:string)=>void}){
+ const [batch,setBatch]=useState<QuizWeek|null>(null);
+ const [failed,setFailed]=useState(false);
+ const [attempt,setAttempt]=useState(0);
+ useEffect(()=>pollVisible(120000,async signal=>{
+  try{
+   const next=await api<QuizWeek>('/growth-hub/quiz',session,'GET',undefined,signal);
+   if(!signal.aborted){setBatch(next);setFailed(false)}
+  }catch{if(!signal.aborted){setBatch(null);setFailed(true)}}
+ }),[session,refresh,attempt]);
+ useEffect(()=>{
+  if(!batch)return;
+  const expire=()=>{setBatch(null);setAttempt(v=>v+1)};
+  const check=()=>{if(Date.now()>=Date.parse(batch.expiresAt))expire()};
+  const timer=window.setTimeout(expire,Math.max(1000,Date.parse(batch.expiresAt)-Date.now()));
+  document.addEventListener('visibilitychange',check);
+  return ()=>{window.clearTimeout(timer);document.removeEventListener('visibilitychange',check)};
+ },[batch]);
+ async function copy(value:string){
+  if(!batch||Date.parse(batch.expiresAt)<=Date.now())return;
+  try{await navigator.clipboard.writeText(value);notify('Copiato negli appunti.')}
+  catch{notify('Seleziona il testo e scegli Copia.')}
+ }
+ if(failed)return <button className="secondary full" onClick={()=>setAttempt(v=>v+1)}>Quiz non disponibili · Riprova</button>;
+ if(!batch)return <p role="status">Caricamento dei quiz…</p>;
+ if(!batch.items.length||Date.parse(batch.expiresAt)<=Date.now())
+  return <Empty icon="spark" title="Quiz Star Wars" message="Nessuna serie disponibile. Il lunedì alle 09:00 parte la preparazione di quattro quiz. Puoi attivare l’avviso qui sopra."/>;
+ const end=new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',weekday:'long',day:'numeric',month:'long'}).format(Date.parse(batch.expiresAt)-1);
+ return <>
+  <div className="section-title"><h2>Quiz Star Wars</h2><small>Livello difficile</small></div>
+  <p className="muted">Disponibili fino a {end} alle 23:59. Tocca una riga per copiarla nello sticker di Instagram. Il segno di spunta indica la risposta giusta e resta qui.</p>
+  <div className="quiz-grid">{batch.items.map((q,i)=><article className="panel quiz-card" key={batch.week+i}>
+   <div className="quiz-meta"><span className="eyebrow">Quiz {i+1} di 4</span><button className="secondary" onClick={()=>void copy([q.question,...q.options].join('\n'))}><Icon name="copy" size={16}/>Copia tutto</button></div>
+   <h3><button className="quiz-question" onClick={()=>void copy(q.question)}>{q.question}<Icon name="copy" size={17}/></button></h3>
+   {q.options.map((option,n)=>{
+    const letter='ABC'[n],correct=letter===q.correct;
+    return <button key={letter} className={'quiz-option'+(correct?' right':'')} onClick={()=>void copy(option)}>
+     <b>{letter}</b><span>{option}</span>{correct?<><span className="sr-only">Risposta corretta</span><Icon name="check" size={20}/></>:<Icon name="copy" size={16}/>}
+    </button>
+   })}
+  </article>)}</div>
+ </>;
+}
+
+type Preferences={topics:string[];key:string};
+const weekdays=['','Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato','Domenica'];
+const pushUrl='/growth-hub/push/preferences';
+function Agenda({session,slots,enabled}:{session:Session;slots:Slot[];enabled:boolean}){
+ const [open,setOpen]=useState(false);
+ const [selected,setSelected]=useState<string[]>([]);
+ const [saved,setSaved]=useState<string[]>([]);
+ const [registration,setRegistration]=useState<ServiceWorkerRegistration>();
+ const [key,setKey]=useState('');
+ const [saving,setSaving]=useState(false);
+ const [message,setMessage]=useState('');
+ const supported='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window&&window.isSecureContext;
+ const personal=session.mode==='member';
+ useEffect(()=>{
+  if(!open||!personal||!supported)return;
+  let live=true;
+  const prepare=async()=>{
+   try{
+    await navigator.serviceWorker.register('/hub/reminders.js',{scope:'/hub/'});
+    const reg=await navigator.serviceWorker.ready;
+    const sub=await reg.pushManager.getSubscription();
+    const prefs=await api<Preferences>(pushUrl,session,'POST',{endpoint:sub?.endpoint});
+    if(live){setKey(prefs.key);setRegistration(reg);setSaved(prefs.topics);setSelected(prefs.topics);setMessage('')}
+   }catch{if(live)setMessage('Impossibile leggere le preferenze. Chiudi e riapri la legenda per riprovare.')}
+  };
+  void prepare();
+  return ()=>{live=false};
+ },[open,personal,supported,session]);
+ async function save(){
+  if(!registration||saving)return;
+  setSaving(true);setMessage('');
+  try{
+   if(selected.length&&await Notification.requestPermission()!=='granted'){
+    setMessage('Consenti le notifiche per Chewbecca Studio nelle impostazioni del dispositivo.');return;
+   }
+   let sub=await registration.pushManager.getSubscription();
+   if(!sub&&selected.length){
+    const raw=atob(key.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(key.length/4)*4,'='));
+    sub=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(raw,c=>c.charCodeAt(0))});
+   }
+   if(sub){
+    await api(pushUrl,session,'PUT',{endpoint:sub.endpoint,topics:selected});
+    if(!selected.length)await sub.unsubscribe().catch(()=>false);
+   }
+   setSaved(selected);
+   setMessage(selected.length?'Avvisi salvati su questo dispositivo.':'Avvisi disattivati su questo dispositivo.');
+  }catch{setMessage('Salvataggio non riuscito. Verifica i permessi delle notifiche e riprova.')}
+  finally{setSaving(false)}
+ }
+ const canChoose=personal&&supported;
+ return <section className="agenda">
+  <button className="agenda-trigger" aria-expanded={open} aria-controls="hub-agenda" onClick={()=>{if(!saving){setRegistration(undefined);setOpen(!open)}}}>
+   <Icon name="clock"/><span><strong>Orari e notifiche</strong><small>{enabled?'Quando entrare nel Growth Hub':'Automazioni in pausa'}</small></span><Icon name="arrow" size={18}/>
+  </button>
+  {open&&<div id="hub-agenda">
+   <p className="muted">Orari italiani. Le elaborazioni possono durare qualche minuto. {canChoose?'Seleziona gli avvisi che vuoi ricevere su questo dispositivo.':''}</p>
+   {slots.map(slot=><label key={slot.id} className="agenda-slot">
+    <span><small>{weekdays[slot.day]} · {slot.time.slice(0,5)}</small><strong>{slot.title}</strong><span>{slot.detail}</span></span>
+    {canChoose&&<input type="checkbox" checked={selected.includes(slot.id)} disabled={!registration||saving}
+     aria-label={'Avviso per '+slot.title} onChange={e=>{setMessage('');setSelected(e.target.checked?[...selected,slot.id]:selected.filter(s=>s!==slot.id))}}/>}
+   </label>)}
+   {personal&&<p className="muted">Su iPhone, apri il sito in Safari, scegli Condividi → Aggiungi alla schermata Home e riapri Chewbecca Studio dall’icona.</p>}
+   {personal&&!supported&&<p>Le notifiche push non sono disponibili in questo browser.</p>}
+   {canChoose&&<>
+    <button className="primary full" disabled={!registration||saving||(!selected.length&&!saved.length)} onClick={()=>void save()}>
+     {saving?'Salvataggio…':!selected.length&&saved.length?'Disattiva notifiche':'Salva notifiche'}
+    </button>
+    <p role="status">{message}</p>
+   </>}
+  </div>}
+ </section>
 }
 createRoot(document.getElementById('root')!).render(<App/>);
