@@ -13,9 +13,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.util.List;
-import java.util.LinkedHashMap;
-import it.chewbecca.youtubeanalytics.chatgpt.OpenAiFileDownloadService;
-import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailImages;
 import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailService;
 import it.chewbecca.youtubeanalytics.thumbnail.ThumbnailStyleReferences;
 import java.util.Map;
@@ -27,7 +24,7 @@ import static it.chewbecca.youtubeanalytics.mcp.ChewbeccaStudioMcpSupport.Mode.*
 @ConditionalOnProperty(name={"app.mcp.enabled","app.growth-hub.enabled"},havingValue="true")
 public class ChewbeccaGrowthHubMcpTools {
     @Bean
-    List<SyncToolSpecification> chewbeccaGrowthHubTools(GrowthHubStore store,GrowthHubCoordinator hub,ObjectMapper json,OpenAiFileDownloadService files,ThumbnailService thumbnails,GrowthHubInstagram instagram,ChannelGrowthService growth,GrowthHubApiBudget budget,
+    List<SyncToolSpecification> chewbeccaGrowthHubTools(GrowthHubStore store,GrowthHubCoordinator hub,ObjectMapper json,ThumbnailService thumbnails,GrowthHubInstagram instagram,ChannelGrowthService growth,GrowthHubApiBudget budget,
             @Value("${app.mcp.public-url}") String url) {
         var tool=new ChewbeccaStudioMcpSupport(json,url);
         return List.of(
@@ -53,17 +50,17 @@ public class ChewbeccaGrowthHubMcpTools {
                 Per le nuove proposte usa una settimana READY o PARTIAL ancora aperta. Non cambia la configurazione.
                 """,Map.of(),List.of(),READ,args->out(hub.status())),
             tool.tool("chewbecca_hub_test_claim","Prende uno step di test richiesto dall'Admin, solo se i prerequisiti sono completati. Nessuna approvazione o pubblicazione. Se claimed=false non eseguire un test. Usa weekId e runId restituiti.",
-                Map.of("job",strings("RECENT","MID","HISTORICAL","THUMBNAILS","RESULTS")),List.of("job"),APPROVAL,
+                Map.of("job",strings("RECENT","MID","HISTORICAL","RESULTS")),List.of("job"),APPROVAL,
                 args->out(hub.claimTest(required(args,"job")))),
             tool.tool("chewbecca_hub_test_finish","Conferma esito reale dello step di test già preso; specifica SUCCESS solo dopo verifica, oppure FAILED con blocco concreto. Non approva, non pubblica, non ripete lo step.",
-                Map.of("run_id",text(),"job",strings("RECENT","MID","HISTORICAL","THUMBNAILS","RESULTS"),"outcome",strings("SUCCESS","FAILED"),"detail",text()),List.of("run_id","job","outcome","detail"),APPROVAL,
+                Map.of("run_id",text(),"job",strings("RECENT","MID","HISTORICAL","RESULTS"),"outcome",strings("SUCCESS","FAILED"),"detail",text()),List.of("run_id","job","outcome","detail"),APPROVAL,
                 args->out(hub.finishTest(required(args,"run_id"),required(args,"job"),"SUCCESS".equals(required(args,"outcome")),required(args,"detail")))),
             tool.tool("chewbecca_hub_member_report",DATA+"""
                 Legge il report di una persona per la settimana indicata, insieme alle attività già registrate.
                 Sono dati interni del canale. L'accesso MCP è dell'amministratore, non un login individuale.
                 Legge anche le proposte scadute recenti per una nuova valutazione. Non riproporre automaticamente
                 lo stesso intervento: confronta i dati aggiornati e motivane la nuova rilevanza.
-                Non inventare metriche o azioni. Conserva le analisi delle copertine nei report, non nella coda.
+                Non inventare metriche o azioni.
                 Genera soltanto modifiche eseguibili con valore originale e nuovo valore. Non forzare il numero di proposte. Non approva e non esegue attività.
                 """,Map.of("week_id",text(),"member_id",strings("simone","matteo-galli","matteo-segalla","filippo","pietro","nicola")),
                 List.of("week_id","member_id"),READ,args->{
@@ -130,24 +127,6 @@ public class ChewbeccaGrowthHubMcpTools {
                     if(name==null)return out(Map.of("preset",ThumbnailStyleReferences.preset(),"references",ThumbnailStyleReferences.names()));
                     byte[] image=ThumbnailStyleReferences.read(name);
                     return new Output(Map.of("file",name,"mimeType","image/jpeg","bytes",image.length,"source","classpath"),List.of(image),true);
-                }),
-            tool.tool("chewbecca_hub_stage_thumbnail",DATA+"""
-                Registra immagini reali per Filippo, video lungo pubblico, nessuna pubblicazione.
-                Prima verifica metriche, stile ufficiale, miniatura corrente, storico e assenza di proposte concorrenti.
-                Allega da uno a tre JPEG distinti nelle rispettive lettere A/B/C. Ometti le varianti mancanti.
-                Le immagini sono normalizzate a 1280x720 e compresse entro 400 KB. Massimo 30 immagini attive.
-                La scelta appartiene esclusivamente a Filippo autenticato. Non inventare file o conferme.
-                """,Map.of("week_id",text(),"video_id",text(),"reason",text(),"option_a",FILE_REF,"option_b",FILE_REF,"option_c",FILE_REF),
-                List.of("week_id","video_id","reason"),APPROVAL,true,args->{
-                    hub.requireThumbnailCapacity();
-                    var images=new LinkedHashMap<String,byte[]>();
-                    for(int i=0;i<FILE_KEYS.size();i++) {
-                        String key=FILE_KEYS.get(i);
-                        if(args.get(key)!=null) images.put(String.valueOf((char)('A'+i)),
-                                ThumbnailImages.boundedJpeg(download(files,args,key)));
-                    }
-                    if(images.isEmpty())throw new IllegalArgumentException("Allega almeno una copertina");
-                    return out(hub.stageThumbnail(required(args,"week_id"),required(args,"video_id"),required(args,"reason"),images));
                 }),
             tool.tool("chewbecca_hub_stage_comment_action",DATA+"""
                 Registra una proposta di risposta esatta per Matteo Galli. Leggi il thread completo e verifica la

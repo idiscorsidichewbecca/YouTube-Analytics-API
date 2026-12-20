@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import it.chewbecca.youtubeanalytics.performance.VideoOptimizationService;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -37,7 +36,7 @@ public class GrowthHubStore {
     private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder(12);
     private final AtomicBoolean queueChanged=new AtomicBoolean(true);
     private static final int MAX_PROPOSALS=15;
-    static int proposalLimit(String member) { return "filippo".equals(member)?5:MAX_PROPOSALS; }
+    static int proposalLimit(String member) { return "filippo".equals(member)?0:MAX_PROPOSALS; }
 
     public GrowthHubStore(@Value("${app.growth-hub.jdbc-url:}") String url,
                           @Value("${app.growth-hub.username:}") String username,
@@ -71,7 +70,8 @@ public class GrowthHubStore {
     public record Member(String id,String name,String responsibility,boolean active) {}
     public record Schedule(int day,LocalTime reportTime,LocalTime executionTime,boolean enabled,int revision,
                            Integer executionDay,Integer editorialExpiryDay,LocalTime editorialExpiryTime,
-                           Integer thumbnailDay,LocalTime thumbnailTime,Integer thumbnailExpiryDay,LocalTime thumbnailExpiryTime) {
+                           @com.fasterxml.jackson.annotation.JsonIgnore Integer thumbnailDay,@com.fasterxml.jackson.annotation.JsonIgnore LocalTime thumbnailTime,
+                           @com.fasterxml.jackson.annotation.JsonIgnore Integer thumbnailExpiryDay,@com.fasterxml.jackson.annotation.JsonIgnore LocalTime thumbnailExpiryTime) {
         public Schedule(int day,LocalTime reportTime,LocalTime executionTime,boolean enabled,int revision) {
             this(day,reportTime,executionTime,enabled,revision,7,1,LocalTime.of(9,0),1,LocalTime.NOON,2,LocalTime.of(9,0));
         }
@@ -86,7 +86,7 @@ public class GrowthHubStore {
         }
     }
     public record Week(String id,LocalDate weekStart,OffsetDateTime scheduledAt,OffsetDateTime executeAt,String status,String channelId,OffsetDateTime expiresAt,
-                       OffsetDateTime editorialExpiryAt,OffsetDateTime thumbnailExecuteAt,OffsetDateTime thumbnailExpiryAt) {
+                       OffsetDateTime editorialExpiryAt,@com.fasterxml.jackson.annotation.JsonIgnore OffsetDateTime thumbnailExecuteAt,@com.fasterxml.jackson.annotation.JsonIgnore OffsetDateTime thumbnailExpiryAt) {
         public Week(String id,LocalDate weekStart,OffsetDateTime scheduledAt,OffsetDateTime executeAt,String status,String channelId,OffsetDateTime expiresAt) {
             this(id,weekStart,scheduledAt,executeAt,status,channelId,expiresAt,null,null,null);
         }
@@ -304,6 +304,7 @@ public class GrowthHubStore {
             String memberId=one(rows,"Profilo non trovato");
             db.update("update gh_login set password_hash=null,must_change=true,session_hash=null,session_expires_at=null,failed_attempts=0,locked_until=null,invite_hash=null,invite_expires_at=null where username=?",username);
             db.update("update gh_member set active=false,token_hash=null where id=?",memberId);
+            db.update("delete from gh_push_device where member_id=?",memberId);
         });
     }
 
@@ -318,7 +319,8 @@ public class GrowthHubStore {
         if (db.update("update gh_member set token_hash=null,active=false where id=?",id)!=1)
             throw new ResponseStatusException(NOT_FOUND,"Utente non trovato");
     }
-    private static String digest(String value) {
+    JdbcTemplate hubDatabase() { return db; }
+    static String digest(String value) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
         catch (Exception e) { throw new IllegalStateException(e); }
     }
@@ -335,9 +337,9 @@ public class GrowthHubStore {
                 ||s.reportTime().getSecond()!=0||s.reportTime().getNano()!=0||s.executionTime().getSecond()!=0||s.executionTime().getNano()!=0)
             throw new ResponseStatusException(BAD_REQUEST,"Giorno ISO 1–7 e orari HH:mm");
         if(!GrowthHubCoordinator.validSchedule(s))
-            throw new ResponseStatusException(BAD_REQUEST,"Report prima del batch editoriale; pubblicazioni in giorni separati; scadenze in giorni successivi e orari HH:mm");
-        if(db.update("update gh_schedule set report_day=?,report_time=?,execution_time=?,enabled=?,execution_day=?,editorial_expiry_day=?,editorial_expiry_time=?,thumbnail_day=?,thumbnail_time=?,thumbnail_expiry_day=?,thumbnail_expiry_time=?,revision=revision+1,updated_at=? where id=1 and revision=?",
-                s.day(),s.reportTime(),s.executionTime(),s.enabled(),s.executionDay(),s.editorialExpiryDay(),s.editorialExpiryTime(),s.thumbnailDay(),s.thumbnailTime(),s.thumbnailExpiryDay(),s.thumbnailExpiryTime(),now(),s.revision())!=1)
+            throw new ResponseStatusException(BAD_REQUEST,"Il report deve precedere il batch. Scegli un giorno diverso per la scadenza e usa orari HH:mm.");
+        if(db.update("update gh_schedule set report_day=?,report_time=?,execution_time=?,enabled=?,execution_day=?,editorial_expiry_day=?,editorial_expiry_time=?,revision=revision+1,updated_at=? where id=1 and revision=?",
+                s.day(),s.reportTime(),s.executionTime(),s.enabled(),s.executionDay(),s.editorialExpiryDay(),s.editorialExpiryTime(),now(),s.revision())!=1)
             throw new ResponseStatusException(CONFLICT,"Configurazione cambiata: ricarica");
         return schedule();
     }
@@ -459,10 +461,9 @@ public class GrowthHubStore {
 
     public Optional<Week> startWeek(LocalDate key, OffsetDateTime scheduled, OffsetDateTime execute, String channel) {
         var config=schedule();
-        var thumbnail=GrowthHubCoordinator.followingSlot(execute,config.thumbnailDay(),config.thumbnailTime());
         var rows = db.query("""
-                insert into gh_week(id,week_start,scheduled_at,execute_at,status,channel_id,expires_at,report_started_at,editorial_expiry_at,thumbnail_execute_at,thumbnail_expiry_at)
-                select ?,?,?,?,'GENERATING',?,?,?,?,?,?
+                insert into gh_week(id,week_start,scheduled_at,execute_at,status,channel_id,expires_at,report_started_at,editorial_expiry_at)
+                select ?,?,?,?,'GENERATING',?,?,?,?
                 where exists(select 1 from gh_schedule where id=1 and enabled)
                     and not exists(select 1 from gh_automation_health where blocked_at is not null)
                 on conflict(week_start) do update set report_started_at=excluded.report_started_at,report_retry_at=null
@@ -470,8 +471,7 @@ public class GrowthHubStore {
                     and gh_week.channel_id=excluded.channel_id and gh_week.execute_at>excluded.report_started_at
                 returning *
                 """, GrowthHubStore::week, uuid(), key, scheduled, execute, channel, scheduled.plusDays(28), now(),
-                GrowthHubCoordinator.followingSlot(execute,config.editorialExpiryDay(),config.editorialExpiryTime()),thumbnail,
-                GrowthHubCoordinator.followingSlot(thumbnail,config.thumbnailExpiryDay(),config.thumbnailExpiryTime()));
+                GrowthHubCoordinator.followingSlot(execute,config.editorialExpiryDay(),config.editorialExpiryTime()));
         return rows.stream().findFirst();
     }
     /** Fill missing calendar fields only; never move an existing deadline or task. */
@@ -482,18 +482,12 @@ public class GrowthHubStore {
             var weeks=db.query("""
                     select * from gh_week where week_start=? and status in ('READY','PARTIAL')
                     and execute_at>? and expires_at>? and
-                    (editorial_expiry_at is null or thumbnail_execute_at is null or thumbnail_expiry_at is null)
+                    editorial_expiry_at is null
                     for update
                     """,GrowthHubStore::week,key,time,time);
             for(var w:weeks) {
-                var thumbnail=w.thumbnailExecuteAt()!=null?w.thumbnailExecuteAt():
-                        GrowthHubCoordinator.followingSlot(w.executeAt(),config.thumbnailDay(),config.thumbnailTime());
-                db.update("""
-                        update gh_week set editorial_expiry_at=coalesce(editorial_expiry_at,?),
-                        thumbnail_execute_at=coalesce(thumbnail_execute_at,?),
-                        thumbnail_expiry_at=coalesce(thumbnail_expiry_at,?) where id=?
-                        """,GrowthHubCoordinator.followingSlot(w.executeAt(),config.editorialExpiryDay(),config.editorialExpiryTime()),
-                        thumbnail,GrowthHubCoordinator.followingSlot(thumbnail,config.thumbnailExpiryDay(),config.thumbnailExpiryTime()),w.id());
+                db.update("update gh_week set editorial_expiry_at=? where id=?",
+                        GrowthHubCoordinator.followingSlot(w.executeAt(),config.editorialExpiryDay(),config.editorialExpiryTime()),w.id());
             }
         });
     }
@@ -538,19 +532,21 @@ public class GrowthHubStore {
                 this::report,memberId,now());
     }
     public List<Task> tasks(String memberId,String weekId) {
-        return db.query("select t.* from gh_task t join gh_week w on w.id=t.week_id where t.member_id=? and t.week_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind<>'MANUAL' order by t.created_at,t.id limit 50",
+        return db.query("select t.* from gh_task t join gh_week w on w.id=t.week_id where t.member_id=? and t.week_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind not in ('MANUAL','VIDEO_THUMBNAIL') order by t.created_at,t.id limit 50",
                 GrowthHubStore::task,memberId,weekId,now());
     }
 
-    public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore,JsonNode socialDashboard) {}
+    public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore,JsonNode socialDashboard, List<HubAgenda.Slot> agenda, boolean schedulingAllowed) {}
     public Overview overview(String memberId) {
         var member=member(memberId);
         var tasks=db.query("""
                 select t.* from gh_task t join gh_week w on w.id=t.week_id
-                where t.member_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind<>'MANUAL'
+                where t.member_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind not in ('MANUAL','VIDEO_THUMBNAIL')
                 order by t.created_at desc,t.id limit 100
                 """,GrowthHubStore::task,memberId,now());
-        return new Overview(member,reports(memberId),tasks,activeCount(memberId),proposalLimit(memberId),channelScore(),socialDashboard(memberId));
+        return new Overview(member,"filippo".equals(memberId)?List.of():reports(memberId),tasks,
+                activeCount(memberId),proposalLimit(memberId),channelScore(),socialDashboard(memberId),
+                HubAgenda.forMember(memberId,schedule()),schedulingAllowed());
     }
 
     /** Shared editorial/analytics snapshot only; no private member task payloads or raw comments. */
@@ -637,16 +633,6 @@ public class GrowthHubStore {
 
     public Task stage(Week week,String member,TaskInput input) { return stage(week,member,input,null); }
     public Task stage(Week week,String member,TaskInput input,Object payload) {
-        return stage(week,member,input,payload,Map.of());
-    }
-    public Task stageThumbnail(Week week,TaskInput input,Map<String,byte[]> images) {
-        if(!"VIDEO_THUMBNAIL".equals(input.kind())||images.isEmpty()
-                ||!Set.of("A","B","C").containsAll(images.keySet())
-                ||images.values().stream().anyMatch(i->i==null||i.length==0||i.length>400000))
-            throw new ResponseStatusException(BAD_REQUEST,"Allega da una a tre copertine A/B/C in JPEG entro 400 KB ciascuna");
-        return stage(week,"filippo",input,null,images);
-    }
-    private Task stage(Week week,String member,TaskInput input,Object payload,Map<String,byte[]> images) {
         String encoded=null;
         if(payload!=null) {
             try { encoded=json.writeValueAsString(payload); }
@@ -663,14 +649,7 @@ public class GrowthHubStore {
             lockMember(member);
             assertCanStage(locked,member,input.key());
             if(unchangedExpired(member,input))throw new ResponseStatusException(CONFLICT,"Proposta scaduta identica: serve una nuova valutazione basata sui dati attuali");
-            if("VIDEO_THUMBNAIL".equals(input.kind())){
-                Integer count=db.queryForObject("select count(*) from gh_thumbnail_image",Integer.class);
-                if(count==null||count+images.size()>30)throw new ResponseStatusException(CONFLICT,"Limite 30 immagini attive raggiunto");
-            } else if(!images.isEmpty())throw new ResponseStatusException(BAD_REQUEST,"Tipo non supportato");
-            var task=insertTask(locked,member,input,durable);
-            for(var image:images.entrySet())db.update("insert into gh_thumbnail_image(task_id,choice,image) values(?,?,?)",
-                    task.id(),image.getKey(),image.getValue());
-            return task;
+            return insertTask(locked,member,input,durable);
         });
     }
     Instant publicationDeadline(String id) {
@@ -699,22 +678,6 @@ public class GrowthHubStore {
             try{return json.readTree(r.getString(1));}catch(Exception e){throw new IllegalStateException("Valutazione non valida",e);}
         });
         return rows.isEmpty()?json.createObjectNode():rows.getFirst();
-    }
-    /** Only the assigned authenticated member may read unexpired drafts. No public image URLs. */
-    public byte[] thumbnailImage(Member member,String id,String choice){
-        if(choice==null||!Set.of("A","B","C").contains(choice)||!"filippo".equals(member.id()))throw new ResponseStatusException(FORBIDDEN,"Copertina riservata");
-        return one(db.query("""
-            select i.image from gh_thumbnail_image i join gh_task t on t.id=i.task_id join gh_week w on w.id=t.week_id
-            where t.id=? and t.member_id=? and t.kind='VIDEO_THUMBNAIL' and i.choice=? and w.expires_at>?
-            and ((t.status='PENDING' and t.expires_at>?) or t.status in ('APPROVED','EXECUTING','UNKNOWN','FAILED','DRY_RUN','STALE'))
-            """,(r,n)->r.getBytes(1),id,member.id(),choice,now(),now()),"Copertina non disponibile");
-    }
-    public byte[] executionThumbnail(Task task){
-        return one(db.query("""
-            select i.image from gh_thumbnail_image i join gh_task t on t.id=i.task_id
-            where t.id=? and t.kind='VIDEO_THUMBNAIL' and t.member_id='filippo' and t.status='EXECUTING'
-            and t.revision=? and i.choice=t.source_choice
-            """,(r,n)->r.getBytes(1),task.id(),task.revision()),"Immagine approvata non disponibile");
     }
     private Task findTask(String id) {
         return one(db.query("select * from gh_task where id=?",GrowthHubStore::task,id),"Attività non trovata");
@@ -748,25 +711,7 @@ public class GrowthHubStore {
                 if(!manual||!"APPROVED".equals(task.status())) throw new ResponseStatusException(CONFLICT,"Solo attività manuale approvata");
             } else if(!List.of("PENDING","APPROVED").contains(task.status()))
                 throw new ResponseStatusException(CONFLICT,"Attività non modificabile");
-            boolean thumbnail="VIDEO_THUMBNAIL".equals(task.kind());
-            if("APPROVED".equals(decision)&&"APPROVED".equals(task.status())) {
-                if(thumbnail&&!Objects.equals(choice,task.sourceChoice()))
-                    throw new ResponseStatusException(CONFLICT,"Alternativa già selezionata");
-                return task;
-            }
-            String approvedHash=null;
-            if(thumbnail&&"APPROVED".equals(decision)){
-                if(choice==null||!Set.of("A","B","C").contains(choice))throw new ResponseStatusException(BAD_REQUEST,"Scegli una copertina");
-                byte[] image=one(db.query("select image from gh_thumbnail_image where task_id=? and choice=?",
-                        (r,i)->r.getBytes(1),task.id(),choice),"Copertina non disponibile");
-                try{
-                    var options=json.readTree(task.afterText());
-                    approvedHash=VideoOptimizationService.thumbnailOptions(options).get(choice);
-                    if(approvedHash==null)throw new ResponseStatusException(CONFLICT,"Alternativa non disponibile");
-                    String actual="SHA-256 "+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(image));
-                    if(!actual.equals(approvedHash))throw new ResponseStatusException(CONFLICT,"Immagine diversa dalla proposta");
-                }catch(ResponseStatusException e){throw e;}catch(Exception e){throw new ResponseStatusException(CONFLICT,"Immagine non verificabile");}
-            }
+            if("APPROVED".equals(decision)&&"APPROVED".equals(task.status()))return task;
             OffsetDateTime due=null;
             if(!manual&&"APPROVED".equals(decision)) {
                 Instant deadline="VIDEO_TITLE".equals(task.kind())?publicationDeadline(id):null;
@@ -780,10 +725,6 @@ public class GrowthHubStore {
             }
             db.update("update gh_task set status=?,revision=revision+1,decided_at=?,decided_by=?,completed_at=?,execution_due_at=?,execution_retry_at=null where id=? and revision=?",
                     decision,"DONE".equals(decision)?task.decidedAt():time,member.id(),"DONE".equals(decision)?time:null,due,id,revision);
-            if(approvedHash!=null){
-                db.update("update gh_task set source_choice=?,after_text=? where id=?",choice,approvedHash,id);
-                db.update("delete from gh_thumbnail_image where task_id=? and choice<>?",id,choice);
-            }
             var updated=findTask(id);audit(updated,member.id(),decision);
             if("REJECTED".equals(decision)) {
                 String key=db.queryForObject("select dedupe_key from gh_task where id=?",String.class,id);
@@ -801,27 +742,24 @@ public class GrowthHubStore {
     public OffsetDateTime nextDue() {
         return db.queryForObject("""
                 select min(greatest(t.execution_due_at,t.execution_retry_at)) from gh_task t join gh_week w on w.id=t.week_id
-                join gh_member m on m.id=t.member_id where t.status='APPROVED' and t.kind<>'MANUAL'
+                join gh_member m on m.id=t.member_id where t.status='APPROVED' and t.kind not in ('MANUAL','VIDEO_THUMBNAIL')
                 and m.active=true and w.expires_at>? and greatest(t.execution_due_at,t.execution_retry_at)>? and w.status in ('READY','PARTIAL')
                 """,OffsetDateTime.class,now(),now().minusHours(24));
     }
 
     public Optional<Task> claimNext() {
-        var day=now().atZoneSameInstant(ZoneId.of("Europe/Rome")).getDayOfWeek();
-        if(day!=DayOfWeek.SUNDAY&&day!=DayOfWeek.MONDAY)return Optional.empty();
-        boolean thumbnailDay=day==DayOfWeek.MONDAY;
         return tx.execute(s->{
             var rows=db.query("""
                     select t.* from gh_task t join gh_week w on w.id=t.week_id join gh_member m on m.id=t.member_id
-                    where t.status='APPROVED' and t.kind<>'MANUAL' and m.active=true
-                    and (t.kind='VIDEO_THUMBNAIL')=?
+                    where t.status='APPROVED' and t.kind not in ('MANUAL','VIDEO_THUMBNAIL') and m.active=true
+                    and extract(isodow from t.execution_due_at at time zone 'Europe/Rome')=extract(isodow from now() at time zone 'Europe/Rome')
                     and t.decided_by=t.member_id and t.decided_at<t.execution_due_at
                     and greatest(t.execution_due_at,t.execution_retry_at)<=?
                     and exists(select 1 from gh_schedule where id=1 and enabled)
                     and not exists(select 1 from gh_automation_health where blocked_at is not null)
                     and greatest(t.execution_due_at,t.execution_retry_at)>? and w.expires_at>? and w.status in ('READY','PARTIAL')
                     order by greatest(t.execution_due_at,t.execution_retry_at),t.created_at,t.id limit 1 for update of t skip locked
-                    """,GrowthHubStore::task,thumbnailDay,now(),now().minusHours(24),now());
+                    """,GrowthHubStore::task,now(),now().minusHours(24),now());
             if(rows.isEmpty())return Optional.empty();
             var t=rows.getFirst();
             int n=db.update("update gh_task set status='EXECUTING',execution_started_at=?,revision=revision+1 where id=? and status='APPROVED' and revision=?",

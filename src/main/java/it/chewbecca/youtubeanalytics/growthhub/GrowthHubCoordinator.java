@@ -67,7 +67,7 @@ public class GrowthHubCoordinator {
 
     // Manual runs share the native report worker. External jobs are leased to a connected
     // ChatGPT runner; the backend must not pretend to invoke a ChatGPT scheduled task.
-    private static final List<String> TEST_JOBS=List.of("REPORT","RECENT","MID","HISTORICAL","THUMBNAILS","RESULTS");
+    private static final List<String> TEST_JOBS=List.of("REPORT","RECENT","MID","HISTORICAL","RESULTS");
     public record TestStep(String job,String state,String detail,Instant startedAt,Instant finishedAt) {}
     public record TestRun(String id,String weekId,List<TestStep> steps,Instant createdAt) {}
     private String testId,testWeek;
@@ -129,8 +129,6 @@ public class GrowthHubCoordinator {
                 open=store.openDiscoveryWeek(key);
             }
             var week=open.orElseThrow(()->new IllegalStateException("Report non disponibile"));
-            if(week.thumbnailExecuteAt()==null||week.thumbnailExpiryAt()==null)
-                throw new IllegalStateException("Calendario copertine non disponibile");
             synchronized(this) {
                 testWeek=week.id();
                 setTestStep(0,reused?"REUSED":"SUCCEEDED",reused?"Report esistente: "+week.status():"Report generato: "+week.status());
@@ -165,8 +163,7 @@ public class GrowthHubCoordinator {
             var step=testSteps.get(i);
             if(!step.job().equals(job)||!"WAITING_RUNNER".equals(step.state()))continue;
             if(!store.schedulingAllowed())throw new ResponseStatusException(CONFLICT,"SCHEDULING_DISABLED: schedulazioni bloccate");
-            // Thumbnail decoding needs more headroom than editorial API reads.
-            if(!("THUMBNAILS".equals(job)?memory.available():memory.lightAvailable()))
+            if(!memory.lightAvailable())
                 throw new ResponseStatusException(CONFLICT,"MEMORY_PRESSURE: risorse insufficienti per "+job);
             var week=store.week(testWeek);
             if(!List.of("READY","PARTIAL").contains(week.status())||!clock.instant().isBefore(week.executeAt().toInstant())) {
@@ -205,7 +202,7 @@ public class GrowthHubCoordinator {
         result.put("automationHealth",health);result.put("apiBudget",budget.snapshot());result.put("memory",memory.snapshot());
         result.put("testRun",testStatus());
         result.put("schedulingAllowed",schedule.enabled()&&health.stream().noneMatch(job->job.blockedAt()!=null));
-        result.put("note","Editoriale: "+DayOfWeek.of(schedule.executionDay())+" "+schedule.executionTime()+", scadenza "+DayOfWeek.of(schedule.editorialExpiryDay())+" "+schedule.editorialExpiryTime()+". Copertine: "+DayOfWeek.of(schedule.thumbnailDay())+" "+schedule.thumbnailTime()+", scadenza "+DayOfWeek.of(schedule.thumbnailExpiryDay())+" "+schedule.thumbnailExpiryTime()+" (Europe/Rome).");
+        result.put("note","Editoriale: "+DayOfWeek.of(schedule.executionDay())+" "+schedule.executionTime()+", scadenza "+DayOfWeek.of(schedule.editorialExpiryDay())+" "+schedule.editorialExpiryTime()+". Quiz Instagram di Filippo: lunedì 09:00 fino a fine domenica (Europe/Rome).");
         return result;
     }
 
@@ -228,34 +225,27 @@ public class GrowthHubCoordinator {
     }
 
     static boolean validSchedule(Schedule s) {
-        for(int day:new int[]{s.executionDay(),s.editorialExpiryDay(),s.thumbnailDay(),s.thumbnailExpiryDay()})
+        for(int day:new int[]{s.executionDay(),s.editorialExpiryDay()})
             if(day<1||day>7)return false;
-        for(var time:List.of(s.editorialExpiryTime(),s.thumbnailTime(),s.thumbnailExpiryTime()))
+        for(var time:List.of(s.editorialExpiryTime()))
             if(time.getSecond()!=0||time.getNano()!=0)return false;
-        if(s.executionDay().equals(s.thumbnailDay())||s.executionDay().equals(s.editorialExpiryDay())||s.thumbnailDay().equals(s.thumbnailExpiryDay()))return false;
+        if(s.executionDay().equals(s.editorialExpiryDay()))return false;
         var key=LocalDate.of(2026,1,5);
         var due=executionAt(key,s);
         return scheduledAt(key,s).isBefore(due);
     }
 
-    static boolean thumbnail(String kind) { return "VIDEO_THUMBNAIL".equals(kind); }
-
     static OffsetDateTime taskExecutionAt(Week week,String kind) {
-        return thumbnail(kind)&&week.thumbnailExecuteAt()!=null ? week.thumbnailExecuteAt() : thumbnail(kind)
-                ? week.executeAt().atZoneSameInstant(ROME).toLocalDate()
-                    .with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atTime(12,0).atZone(ROME).toOffsetDateTime()
-                : week.executeAt();
+        if("VIDEO_THUMBNAIL".equals(kind))throw new IllegalArgumentException("Copertine disattivate");
+        return week.executeAt();
     }
 
     static OffsetDateTime taskApprovalExpiry(Week week,String kind) {
         var due=taskExecutionAt(week,kind);
-        if(!thumbnail(kind))return week.editorialExpiryAt()!=null?week.editorialExpiryAt():approvalExpiry(due);
-        if(week.thumbnailExpiryAt()!=null)return week.thumbnailExpiryAt();
-        return due.atZoneSameInstant(ROME).toLocalDate().plusDays(1)
-                .atTime(9,0).atZone(ROME).toOffsetDateTime();
+        return week.editorialExpiryAt()!=null?week.editorialExpiryAt():approvalExpiry(due);
     }
 
-    /** Quota retries stay in the original lane; never consume the other lane's day. */
+    /** Quota retries stay on the original editorial weekday. */
     static OffsetDateTime nextLaneRetry(OffsetDateTime originalDue,OffsetDateTime earliest,String kind) {
         var base=originalDue.atZoneSameInstant(ROME);
         var candidate=earliest.atZoneSameInstant(ROME);
@@ -371,7 +361,6 @@ public class GrowthHubCoordinator {
         if(member==null||kind==null)return false;
         if("IG_CAPTION_EDIT".equals(kind))return "simone".equals(member);
         if(Set.of("IG_COMMENT_REPLY","IG_COMMENT_HIDE").contains(kind))return "matteo-galli".equals(member);
-        if("VIDEO_THUMBNAIL".equals(kind))return "filippo".equals(member);
         if(Set.of("COMMENT_REPLY","PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD").contains(kind))return "matteo-galli".equals(member);
         return Set.of("simone","matteo-galli","matteo-segalla","nicola").contains(member)
                 &&Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(kind);
@@ -398,23 +387,6 @@ public class GrowthHubCoordinator {
                 action.equals("TITLE")?"Aggiorna il titolo":"Aggiorna la descrizione",reason,
                 draft.previous(),proposed,draft.id(),draft.revision(),choice);
         return store.stage(w,member,input,publishAt==null?null:Map.of("publishBefore",publishAt.toString()));
-    }
-
-    public void requireThumbnailCapacity() {
-        if(!memory.available())throw new ResponseStatusException(CONFLICT,"MEMORY_PRESSURE: risorse insufficienti per elaborare copertine");
-    }
-
-    public Task stageThumbnail(String weekId,String videoId,String reason,Map<String,byte[]> images) {
-        var w=openWeek(weekId);
-        checkVideo(w,"filippo",videoId);
-        var draft=edits.prepareHubThumbnail(videoId,reason,images);
-        try{
-            String hashes=new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(draft.thumbnailOptions());
-            String title=advisor.ownedTitle(videoId);
-            if(title.length()>180)title=title.substring(0,180);
-            return store.stageThumbnail(w,new TaskInput("VIDEO_THUMBNAIL",videoId,"video:"+videoId,
-                "Copertina: "+title,reason,draft.previous(),hashes,draft.id(),draft.revision(),null),images);
-        }catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException("Bozza non serializzabile",e);}
     }
 
     public Task stageComment(String weekId,String threadId,String commentId,String reply,String reason) {
@@ -542,7 +514,7 @@ public class GrowthHubCoordinator {
             var w=store.week(t.weekId());
             if(!w.channelId().equals(advisor.channel())) {
                 state="STALE";code="CHANNEL_CHANGED";
-            } else if(supportsAction(t.memberId(),t.kind())&&List.of("VIDEO_TITLE","VIDEO_DESCRIPTION","VIDEO_THUMBNAIL").contains(t.kind())) {
+            } else if(supportsAction(t.memberId(),t.kind())&&List.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(t.kind())) {
                 var draft=edits.preview(t.sourceId());
                 Instant deadline="VIDEO_TITLE".equals(t.kind())?store.publicationDeadline(t.id()):null;
                 if(deadline!=null&&(!deadline.isAfter(clock.instant())
@@ -552,9 +524,7 @@ public class GrowthHubCoordinator {
                         ||!Objects.equals(t.beforeText(),draft.previous())||draft.revision()!=t.sourceRevision()) {
                     state="STALE";code="DRAFT_CHANGED";
                 }else {
-                    var r="VIDEO_THUMBNAIL".equals(t.kind())
-                            ?edits.applyDashboardThumbnail(t.sourceId(),t.sourceRevision(),t.sourceChoice(),t.afterText(),store.executionThumbnail(t),dryRun)
-                            :edits.applyDashboardApproved(t.sourceId(),t.sourceRevision(),t.sourceChoice(),t.afterText(),dryRun);
+                    var r=edits.applyDashboardApproved(t.sourceId(),t.sourceRevision(),t.sourceChoice(),t.afterText(),dryRun);
                     code=r.status();state=switch(code) {
                         case "APPLIED","ALREADY_APPLIED","RECONCILED" -> "APPLIED";
                         case "WOULD_APPLY","WOULD_RECONCILE" -> "DRY_RUN";
