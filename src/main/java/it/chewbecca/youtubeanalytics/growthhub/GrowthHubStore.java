@@ -528,10 +528,46 @@ public class GrowthHubStore {
     }
 
     public List<Report> reports(String memberId) {
+        if("matteo-segalla".equals(memberId))return List.of();
+        var primary=storedReports(memberId);
+        if(!"matteo-galli".equals(memberId))return primary;
+        // The legacy revenue lane stays separately stored to preserve the 64 KiB limit
+        // and original report evidence. Only Galli may receive its merged view.
+        var revenue=storedReports("matteo-segalla");
+        var combined=new LinkedHashMap<String,Report>();
+        for(var report:primary)combined.put(report.weekId(),report);
+        for(var report:revenue)combined.merge(report.weekId(),new Report(report.id(),report.weekId(),memberId,
+                report.status(),report.title(),report.summary(),report.evidence()),GrowthHubStore::combineGalliReports);
+        return combined.values().stream().sorted(Comparator.comparing((Report r)->r.evidence().path("to").asText("")).reversed()).limit(8).toList();
+    }
+
+    static Report combineGalliReports(Report main,Report revenue) {
+        var evidence=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        if(main.evidence().isObject())evidence.setAll((com.fasterxml.jackson.databind.node.ObjectNode)main.evidence());
+        revenue.evidence().fields().forEachRemaining(field->{
+            if(!evidence.has(field.getKey()))evidence.set(field.getKey(),field.getValue());
+        });
+        // Preserve previous result checkpoints from either role without replacing Galli's.
+        var a=main.evidence().path("resultUpdates");var b=revenue.evidence().path("resultUpdates");
+        if(a.isObject()&&b.isObject()){
+            var merged=((com.fasterxml.jackson.databind.node.ObjectNode)b).deepCopy();
+            merged.setAll((com.fasterxml.jackson.databind.node.ObjectNode)a);evidence.set("resultUpdates",merged);
+        }else if(a.isArray()&&b.isArray()){
+            var merged=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+            a.forEach(merged::add);b.forEach(item->{if(!java.util.stream.StreamSupport.stream(merged.spliterator(),false).anyMatch(item::equals))merged.add(item);});
+            evidence.set("resultUpdates",merged);
+        }
+        String status=main.status().equals(revenue.status())?main.status():"PARTIAL";
+        return new Report(main.id(),main.weekId(),"matteo-galli",status,"Performance, crescita e monetizzazione",
+                "Commenti, crescita, ricavi, RPM/CPM e risultati delle ottimizzazioni.",evidence);
+    }
+
+    private List<Report> storedReports(String memberId) {
         return db.query("select r.* from gh_report r join gh_week w on w.id=r.week_id where r.member_id=? and w.expires_at>? order by w.week_start desc limit 8",
                 this::report,memberId,now());
     }
     public List<Task> tasks(String memberId,String weekId) {
+        if("matteo-segalla".equals(memberId))return List.of();
         return db.query("select t.* from gh_task t join gh_week w on w.id=t.week_id where t.member_id=? and t.week_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind not in ('MANUAL','VIDEO_THUMBNAIL') order by t.created_at,t.id limit 50",
                 GrowthHubStore::task,memberId,weekId,now());
     }
@@ -539,6 +575,7 @@ public class GrowthHubStore {
     public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore,JsonNode socialDashboard, List<HubAgenda.Slot> agenda, boolean schedulingAllowed) {}
     public Overview overview(String memberId) {
         var member=member(memberId);
+        if("matteo-segalla".equals(memberId))return new Overview(member,List.of(),List.of(),0,0,json.createObjectNode(),json.createObjectNode(),List.of(),schedulingAllowed());
         var tasks=db.query("""
                 select t.* from gh_task t join gh_week w on w.id=t.week_id
                 where t.member_id=? and w.expires_at>? and t.status<>'REJECTED' and t.kind not in ('MANUAL','VIDEO_THUMBNAIL')
