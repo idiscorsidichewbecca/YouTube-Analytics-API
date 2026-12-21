@@ -1,6 +1,7 @@
 self.addEventListener('push', event => {
   event.waitUntil((async () => {
     let title = 'Promemoria del Growth Hub';
+    let tag = 'growth-hub';
     try {
       const sub = await self.registration.pushManager.getSubscription();
       if (sub) {
@@ -8,11 +9,11 @@ self.addEventListener('push', event => {
           method:'POST', credentials:'omit', cache:'no-store', signal:AbortSignal.timeout(3500),
           headers:{'Content-Type':'application/json'}, body:JSON.stringify({endpoint:sub.endpoint})
         });
-        if (response.ok) title = (await response.json()).title || title;
+        if (response.ok) { const notice = await response.json(); title = notice.title || title; tag = notice.tag || title; }
       }
     } catch { /* The notification must still be visible offline. */ }
     await self.registration.showNotification('Chewbecca Studio', {
-      body:title, icon:'/hub/icon-192.png', tag:title
+      body:title, icon:'/hub/icon-192.png', tag
     });
   })());
 });

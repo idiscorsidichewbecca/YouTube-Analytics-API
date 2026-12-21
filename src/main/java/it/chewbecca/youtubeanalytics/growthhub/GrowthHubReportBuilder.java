@@ -68,8 +68,8 @@ public class GrowthHubReportBuilder {
                                 .sorted(java.util.Comparator.comparing(YouTubePublicationCalendar.Publication::publishAt)).limit(40).toList());
                     }
                     case "matteo-galli" -> {
-                        title="Performance e crescita";
-                        summary="Andamento del canale, contenuti evergreen e commenti YouTube candidati a risposta.";
+                        title="Performance, crescita e monetizzazione";
+                        summary="Andamento del canale, contenuti evergreen e commenti YouTube candidati a risposta; ricavi e ottimizzazioni nella vista unificata.";
                         capture(evidence,"channel",()->advisor.channelMetrics(from,day,List.of("CORE","ENGAGEMENT","RATIOS","TRAFFIC")));
                         capture(evidence,"evergreen",()->growth.evergreen("VIDEO",day,10));
                         capture(evidence,"playlists",()->changes.playlists(null));
@@ -79,6 +79,8 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"pendingComments",()->pendingComments(week.scheduledAt().atZoneSameInstant(ZoneId.of("Europe/Rome")).toLocalDate().minusDays(1)));
                     }
                     case "matteo-segalla" -> {
+                        // Internal revenue lane only: GrowthHubStore exposes it exclusively to Galli.
+                        // Keep payloads separate to avoid the persisted report size cap.
                         title="Ricavi e ottimizzazioni";
                         summary="Esamina ricavi stimati, RPM/CPM e risultati delle modifiche già applicate.";
                         capture(evidence,"editorialDiscovery",discovery);

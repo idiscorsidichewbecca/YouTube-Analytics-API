@@ -66,9 +66,11 @@ class GrowthHubCoordinatorTest {
         assertThat(input.key()).isEqualTo("ig-comment:12347");
     }
     @Test void rolePolicyAllowsOnlyExecutableAssignedActions() {
-        for(String member:java.util.List.of("simone","matteo-galli","matteo-segalla","nicola"))
+        for(String member:java.util.List.of("simone","matteo-galli","nicola"))
             assertThat(GrowthHubCoordinator.supportsAction(member,"VIDEO_DESCRIPTION")).isTrue();
         assertThat(GrowthHubCoordinator.supportsAction("matteo-galli","COMMENT_REPLY")).isTrue();
+        assertThat(GrowthHubCoordinator.supportsAction("matteo-segalla","VIDEO_TITLE")).isFalse();
+        assertThat(GrowthHubCoordinator.supportsAction("matteo-segalla","VIDEO_DESCRIPTION")).isFalse();
         assertThat(GrowthHubCoordinator.supportsAction("pietro","COMMENT_REPLY")).isFalse();
         assertThat(GrowthHubCoordinator.supportsAction("pietro","VIDEO_TITLE")).isFalse();
         assertThat(GrowthHubCoordinator.supportsAction("filippo","VIDEO_TITLE")).isFalse();
@@ -161,7 +163,8 @@ class GrowthHubCoordinatorTest {
         assertThat(GrowthHubCoordinator.taskApprovalExpiry(week,"VIDEO_TITLE")).isEqualTo(OffsetDateTime.parse("2026-12-21T09:00:00+01:00"));
         assertThatThrownBy(()->GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_THUMBNAIL")).isInstanceOf(IllegalArgumentException.class);
         assertThat(GrowthHubStore.proposalLimit("filippo")).isZero();
-        for(String member:java.util.List.of("simone","nicola","matteo-galli","matteo-segalla"))
+        assertThat(GrowthHubStore.proposalLimit("matteo-segalla")).isZero();
+        for(String member:java.util.List.of("simone","nicola","matteo-galli"))
             assertThat(GrowthHubStore.proposalLimit(member)).isEqualTo(15);
     }
     @Test void quotaRetryUsesEditorialDay() {

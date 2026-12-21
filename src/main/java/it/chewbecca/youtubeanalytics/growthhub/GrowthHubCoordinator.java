@@ -362,7 +362,7 @@ public class GrowthHubCoordinator {
         if("IG_CAPTION_EDIT".equals(kind))return "simone".equals(member);
         if(Set.of("IG_COMMENT_REPLY","IG_COMMENT_HIDE").contains(kind))return "matteo-galli".equals(member);
         if(Set.of("COMMENT_REPLY","PLAYLIST_CREATE","PLAYLIST_ADD","PLAYLIST_MOVE","LOCALIZATION_ADD","CAPTION_ADD").contains(kind))return "matteo-galli".equals(member);
-        return Set.of("simone","matteo-galli","matteo-segalla","nicola").contains(member)
+        return Set.of("simone","matteo-galli","nicola").contains(member)
                 &&Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(kind);
     }
 

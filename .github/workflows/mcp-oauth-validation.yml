@@ -9,6 +9,8 @@ on:
       - 'src/main/resources/**'
       - 'src/test/**'
       - 'pom.xml'
+      - 'growth-hub-ui/**'
+      - 'Dockerfile'
       - '.github/workflows/mcp-oauth-validation.yml'
 permissions:
   contents: read
@@ -23,5 +25,11 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build Growth Hub UI
+        working-directory: growth-hub-ui
+        run: npm install --no-audit --no-fund && npm run build
       - name: Run Maven tests
         run: mvn --batch-mode --no-transfer-progress clean verify
