@@ -65,6 +65,7 @@ public class ChewbeccaGrowthHubMcpTools {
                 """,Map.of("week_id",text(),"member_id",strings("simone","matteo-galli","matteo-segalla","filippo","pietro","nicola")),
                 List.of("week_id","member_id"),READ,args->{
                     String week=required(args,"week_id"),member=required(args,"member_id");
+                    if("matteo-segalla".equals(member))return out(Map.of("week",store.week(week),"reports",List.of(),"tasks",List.of(),"activeCount",0,"limit",0,"expired",List.of()));
                     var overview=store.overview(member);
                     return out(Map.of("week",store.week(week),"reports",overview.reports().stream()
                             .filter(r->r.weekId().equals(week)).toList(),"tasks",store.tasks(member,week),
@@ -82,7 +83,7 @@ public class ChewbeccaGrowthHubMcpTools {
                 fornisci un testo completo e scelta A; mantieni link e capitoli esistenti. Non fare supposizioni.
                 La dashboard mostra il valore prima e dopo. Solo il responsabile assegnato autenticato può approvare la revisione
                 in dashboard. Questa azione NON approva né modifica YouTube e non genera copertine.
-                """,Map.of("week_id",text(),"member_id",strings("simone","matteo-galli","matteo-segalla","nicola"),"video_id",text(),"action",strings("TITLE","DESCRIPTION"),
+                """,Map.of("week_id",text(),"member_id",strings("simone","matteo-galli","nicola"),"video_id",text(),"action",strings("TITLE","DESCRIPTION"),
                         "reason",text(),"options",array(text()),"choice",strings("A","B","C")),
                 List.of("week_id","member_id","video_id","action","reason","options","choice"),APPROVAL,
                 args->out(hub.stageVideo(required(args,"week_id"),required(args,"member_id"),required(args,"video_id"),required(args,"action"),
