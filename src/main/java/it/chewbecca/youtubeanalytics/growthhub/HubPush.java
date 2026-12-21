@@ -34,6 +34,9 @@ public class HubPush {
     private final JdbcTemplate db;
     private final CredentialCryptoService crypto;
     private final Clock clock;
+    private final HubYouTubeFeed youtube;
+    private Instant nextFeedCheck=Instant.EPOCH;
+    private List<HubYouTubeFeed.Video> publicVideos=List.of();
     private volatile ECKey key;
     private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor(
         Thread.ofPlatform().daemon(true).name("hub-reminders").factory());
@@ -41,8 +44,8 @@ public class HubPush {
         static final HttpClient HTTP=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4))
             .followRedirects(HttpClient.Redirect.NEVER).build();
     }
-    public HubPush(GrowthHubStore store, CredentialCryptoService crypto, Clock clock) {
-        this.store=store; this.db=store.hubDatabase(); this.crypto=crypto; this.clock=clock;
+    public HubPush(GrowthHubStore store, CredentialCryptoService crypto, Clock clock, HubYouTubeFeed youtube) {
+        this.store=store; this.db=store.hubDatabase(); this.crypto=crypto; this.clock=clock;this.youtube=youtube;
     }
     @PostConstruct void start() { worker.scheduleWithFixedDelay(this::tick,12,45,TimeUnit.SECONDS); }
     @PreDestroy void stop() { worker.shutdownNow(); }
@@ -88,7 +91,10 @@ public class HubPush {
         if(request.endpoint()!=null) {
             var values=db.queryForList("select topics from gh_push_device where device_hash=? and member_id=?",
                 String.class,GrowthHubStore.digest(endpoint(request.endpoint()).toString()),member.id());
-            if(!values.isEmpty())topics=List.of(values.getFirst().split(","));
+            if(!values.isEmpty()){
+                var allowed=HubAgenda.forMember(member.id(),store.schedule()).stream().map(HubAgenda.Slot::id).toList();
+                topics=Arrays.stream(values.getFirst().split(",")).filter(allowed::contains).toList();
+            }
         }
         return response(Map.of("key",publicKey(signingKey()),"topics",topics));
     }
@@ -104,10 +110,14 @@ public class HubPush {
             db.update("delete from gh_push_device where device_hash=? and member_id=?",id,member);
         } else {
             db.update("""
-                insert into gh_push_device(device_hash,member_id,encrypted_endpoint,topics) values(?,?,?,?)
+                insert into gh_push_device(device_hash,member_id,encrypted_endpoint,topics,youtube_since)
+                values(?,?,?,?,case when ? then now() else null end)
                 on conflict(device_hash) do update set member_id=excluded.member_id, topics=excluded.topics,
-                   encrypted_endpoint=excluded.encrypted_endpoint, updated_at=now(), last_title=null
-                """,id,member,crypto.encrypt(url),String.join(",",request.topics()));
+                   encrypted_endpoint=excluded.encrypted_endpoint, updated_at=now(), last_title=null,
+                   youtube_since=case when excluded.youtube_since is null then null
+                     when gh_push_device.member_id=excluded.member_id and gh_push_device.youtube_since is not null
+                     then gh_push_device.youtube_since else excluded.youtube_since end
+                """,id,member,crypto.encrypt(url),String.join(",",request.topics()),request.topics().contains("NEW_YOUTUBE_VIDEO"));
         }
         return response(Map.of("topics",request.topics()));
     }
@@ -117,28 +127,84 @@ public class HubPush {
     @PostMapping("/notice")
     public ResponseEntity<?> notice(@RequestBody Device request) {
         var notices=db.queryForList("""
-            select last_title from gh_push_device where device_hash=? and last_title is not null
+            select last_title from gh_push_device where device_hash=? and member_id<>'matteo-segalla' and last_title is not null
             and last_sent>now()-interval '30 minutes'
             """,String.class,GrowthHubStore.digest(endpoint(request.endpoint()).toString()));
         return response(Map.of("title",notices.isEmpty()?"Promemoria del Growth Hub":notices.getFirst()));
     }
 
-    record Target(String hash,String member,String encrypted,String topics,String last) {}
+    record Target(String hash,String member,String encrypted,String topics,String last,OffsetDateTime youtubeSince) {
+        boolean wantsVideos(){return "matteo-galli".equals(member)&&youtubeSince!=null&&Arrays.asList(topics.split(",")).contains("NEW_YOUTUBE_VIDEO");}
+    }
     void tick() {
         try {
             var targets=db.query("""
                 select d.* from gh_push_device d join gh_member m on m.id=d.member_id and m.active
+                where d.member_id<>'matteo-segalla' and d.topics<>''
                 """,(r,i)->new Target(r.getString("device_hash"),r.getString("member_id"),
-                    r.getString("encrypted_endpoint"),r.getString("topics"),r.getString("last_event")));
+                    r.getString("encrypted_endpoint"),r.getString("topics"),r.getString("last_event"),r.getObject("youtube_since",OffsetDateTime.class)));
             if(targets.isEmpty() || !store.schedulingAllowed())return;
             var now=clock.instant().atZone(HubAgenda.ROME);
             var schedule=store.schedule();
+            if(targets.stream().anyMatch(Target::wantsVideos)&&!now.toInstant().isBefore(nextFeedCheck)) {
+                nextFeedCheck=now.toInstant().plus(Duration.ofMinutes(5));
+                try { refreshVideos(targets,now.toInstant()); }
+                catch(InterruptedException e){Thread.currentThread().interrupt();return;}
+                catch(Exception e){LoggerFactory.getLogger(HubPush.class).warn("hub_youtube_feed issue={}",e.getClass().getSimpleName());}
+            }
             for(var target:targets) {
-                try { remind(target,now,schedule); }
+                try { if(!notifyVideo(target,now.toInstant()))remind(target,now,schedule); }
                 catch(InterruptedException e) { Thread.currentThread().interrupt(); return; }
                 catch(Exception e) { warn(e); }
             }
         } catch(Exception e) { warn(e); }
+    }
+    private void refreshVideos(List<Target> targets,Instant now) throws Exception {
+        var candidates=youtube.read().stream().filter(v->!v.published().isAfter(now)&&targets.stream()
+            .anyMatch(t->eligible(t,v)&&!delivered(t.hash(),v.id()))).toList();
+        publicVideos=youtube.verify(candidates,now);
+    }
+    static boolean eligible(Target target,HubYouTubeFeed.Video video) {
+        return target.wantsVideos()&&video.published().isAfter(target.youtubeSince().toInstant());
+    }
+    private boolean delivered(String device,String video) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from gh_push_youtube_sent where device_hash=? and video_id=? and sent_at is not null)
+            """,Boolean.class,device,video));
+    }
+    private boolean notifyVideo(Target target,Instant now) throws Exception {
+        if(!target.wantsVideos())return false;
+        for(var video:publicVideos) {
+            if(!eligible(target,video)||delivered(target.hash(),video.id()))continue;
+            // Atomic lease avoids duplicate sends across overlapping deploys; retry uncertain failures after ten minutes.
+            int claimed=db.update("""
+                insert into gh_push_youtube_sent(device_hash,video_id,claimed_at)
+                select device_hash,?,now() from gh_push_device
+                where device_hash=? and member_id='matteo-galli' and youtube_since<?
+                  and 'NEW_YOUTUBE_VIDEO'=any(string_to_array(topics,','))
+                on conflict(device_hash,video_id) do update set claimed_at=now()
+                where gh_push_youtube_sent.sent_at is null and gh_push_youtube_sent.claimed_at<now()-interval '10 minutes'
+                """,video.id(),target.hash(),OffsetDateTime.ofInstant(video.published(),ZoneOffset.UTC));
+            if(claimed!=1)continue;
+            String title="È uscito un nuovo video su YouTube: "+video.title();
+            if(title.length()>145)title=title.substring(0,142)+"…";
+            int ready=db.update("""
+                update gh_push_device set last_title=?,last_sent=now()
+                where device_hash=? and member_id='matteo-galli' and youtube_since<?
+                  and 'NEW_YOUTUBE_VIDEO'=any(string_to_array(topics,','))
+                """,title,target.hash(),OffsetDateTime.ofInstant(video.published(),ZoneOffset.UTC));
+            if(ready!=1)return false;
+            var uri=endpoint(crypto.decrypt(target.encrypted()));
+            int code=Client.HTTP.send(pushRequest(uri,signingKey(),now),HttpResponse.BodyHandlers.discarding()).statusCode();
+            if(code>=200&&code<300) {
+                db.update("update gh_push_youtube_sent set sent_at=now() where device_hash=? and video_id=?",target.hash(),video.id());
+                LoggerFactory.getLogger(HubPush.class).info("hub_youtube_push accepted video={}",video.id());
+            }else if(code==404||code==410) {
+                db.update("delete from gh_push_device where device_hash=? and member_id='matteo-galli'",target.hash());
+            }else LoggerFactory.getLogger(HubPush.class).warn("hub_youtube_push status={}",code);
+            return true; // one push per device per tick, do not overwrite the notice immediately
+        }
+        return false;
     }
     private static void warn(Exception e) {
         LoggerFactory.getLogger(HubPush.class).warn("hub_reminder issue={}",e.getClass().getSimpleName());
