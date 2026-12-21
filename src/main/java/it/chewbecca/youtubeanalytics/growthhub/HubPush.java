@@ -113,7 +113,7 @@ public class HubPush {
                 insert into gh_push_device(device_hash,member_id,encrypted_endpoint,topics,youtube_since)
                 values(?,?,?,?,case when ? then now() else null end)
                 on conflict(device_hash) do update set member_id=excluded.member_id, topics=excluded.topics,
-                   encrypted_endpoint=excluded.encrypted_endpoint, updated_at=now(), last_title=null,
+                   encrypted_endpoint=excluded.encrypted_endpoint, updated_at=now(), last_title=null,last_notice_id=null,
                    youtube_since=case when excluded.youtube_since is null then null
                      when gh_push_device.member_id=excluded.member_id and gh_push_device.youtube_since is not null
                      then gh_push_device.youtube_since else excluded.youtube_since end
@@ -126,11 +126,11 @@ public class HubPush {
     // using the high-entropy subscription capability, never quizzes or session tokens.
     @PostMapping("/notice")
     public ResponseEntity<?> notice(@RequestBody Device request) {
-        var notices=db.queryForList("""
-            select last_title from gh_push_device where device_hash=? and member_id<>'matteo-segalla' and last_title is not null
+        var notices=db.query("""
+            select last_title,last_notice_id from gh_push_device where device_hash=? and member_id<>'matteo-segalla' and last_title is not null
             and last_sent>now()-interval '30 minutes'
-            """,String.class,GrowthHubStore.digest(endpoint(request.endpoint()).toString()));
-        return response(Map.of("title",notices.isEmpty()?"Promemoria del Growth Hub":notices.getFirst()));
+            """,(r,i)->Map.of("title",r.getString("last_title"),"tag",Objects.toString(r.getString("last_notice_id"),r.getString("last_title"))),GrowthHubStore.digest(endpoint(request.endpoint()).toString()));
+        return response(notices.isEmpty()?Map.of("title","Promemoria del Growth Hub","tag","growth-hub"):notices.getFirst());
     }
 
     record Target(String hash,String member,String encrypted,String topics,String last,OffsetDateTime youtubeSince) {
@@ -189,10 +189,10 @@ public class HubPush {
             String title="È uscito un nuovo video su YouTube: "+video.title();
             if(title.length()>145)title=title.substring(0,142)+"…";
             int ready=db.update("""
-                update gh_push_device set last_title=?,last_sent=now()
+                update gh_push_device set last_title=?,last_notice_id=?,last_sent=now()
                 where device_hash=? and member_id='matteo-galli' and youtube_since<?
                   and 'NEW_YOUTUBE_VIDEO'=any(string_to_array(topics,','))
-                """,title,target.hash(),OffsetDateTime.ofInstant(video.published(),ZoneOffset.UTC));
+                """,title,"youtube:"+video.id(),target.hash(),OffsetDateTime.ofInstant(video.published(),ZoneOffset.UTC));
             if(ready!=1)return false;
             var uri=endpoint(crypto.decrypt(target.encrypted()));
             int code=Client.HTTP.send(pushRequest(uri,signingKey(),now),HttpResponse.BodyHandlers.discarding()).statusCode();
@@ -224,9 +224,9 @@ public class HubPush {
         var uri=endpoint(crypto.decrypt(target.encrypted()));
         var request=pushRequest(uri,signingKey(),now.toInstant());
         int claimed=db.update("""
-            update gh_push_device set last_event=?, last_title=?, last_sent=now()
+            update gh_push_device set last_event=?, last_title=?, last_notice_id=?,last_sent=now()
             where device_hash=? and member_id=? and topics=? and last_event is not distinct from ?
-            """,event,title,target.hash(),target.member(),target.topics(),target.last());
+            """,event,title,event,target.hash(),target.member(),target.topics(),target.last());
         if(claimed!=1)return;
         int code;
         try {
@@ -240,7 +240,7 @@ public class HubPush {
         }
     }
     private void release(Target target,String event) {
-        db.update("update gh_push_device set last_event=?,last_title=null where device_hash=? and last_event=?",
+        db.update("update gh_push_device set last_event=?,last_title=null,last_notice_id=null where device_hash=? and last_event=?",
             target.last(),target.hash(),event);
     }
     static HttpRequest pushRequest(URI uri,ECKey key,Instant now) throws JOSEException {
