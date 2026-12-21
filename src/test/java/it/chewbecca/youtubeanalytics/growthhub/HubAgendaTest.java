@@ -26,9 +26,14 @@ class HubAgendaTest {
         assertThat(quiz.getFirst().due(ZonedDateTime.parse("2026-12-21T08:03Z"))).isTrue();
         assertThat(quiz.getFirst().due(ZonedDateTime.parse("2026-12-21T07:59Z"))).isFalse();
         assertThat(HubAgenda.forMember("pietro",schedule)).extracting(HubAgenda.Slot::id).containsExactly("REPORT");
-        for(String id:List.of("simone","nicola","matteo-galli","matteo-segalla"))
+        for(String id:List.of("simone","nicola"))
             assertThat(HubAgenda.forMember(id,schedule)).extracting(HubAgenda.Slot::id)
                 .containsExactly("EXPIRY","REPORT","RECENT","RESULTS","MID","HISTORICAL","EXECUTION");
+        assertThat(HubAgenda.forMember("matteo-segalla",schedule)).isEmpty();
+        var galli=HubAgenda.forMember("matteo-galli",schedule);
+        assertThat(galli).extracting(HubAgenda.Slot::id)
+            .containsExactly("EXPIRY","REPORT","RECENT","RESULTS","MID","HISTORICAL","EXECUTION","NEW_YOUTUBE_VIDEO");
+        assertThat(galli.getLast().due(ZonedDateTime.parse("2026-12-21T08:03Z"))).isFalse();
     }
     @Test void anotherMemberCannotReadQuestionsOrSubscribeToQuiz() {
         var store=mock(GrowthHubStore.class);
@@ -37,8 +42,10 @@ class HubAgendaTest {
         var quiz=new HubQuizController(store,Clock.systemUTC(),null);
         assertThatThrownBy(()->quiz.quiz("token")).isInstanceOf(ResponseStatusException.class);
         verify(store,never()).hubDatabase();
-        var push=new HubPush(store,null,Clock.systemUTC());
+        var push=new HubPush(store,null,Clock.systemUTC(),null);
         assertThatThrownBy(()->push.save("token",new HubPush.Device("https://web.push.apple.com/path",Set.of("QUIZ"))))
+            .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(()->push.save("token",new HubPush.Device("https://web.push.apple.com/path",Set.of("NEW_YOUTUBE_VIDEO"))))
             .isInstanceOf(ResponseStatusException.class);
     }
     @Test void pushIsSignedForTheBrowserServiceAndHasNoPayload() throws Exception {
