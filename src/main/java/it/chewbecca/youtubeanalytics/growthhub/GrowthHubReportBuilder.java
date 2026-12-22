@@ -44,7 +44,7 @@ public class GrowthHubReportBuilder {
     public String generate(GrowthHubStore.Week week) {
         LocalDate day=week.scheduledAt().atZoneSameInstant(ZoneId.of("America/Los_Angeles")).toLocalDate().minusDays(3);
         LocalDate from=day.minusDays(27);
-        var discovery = once(() -> advisor.editorialDiscovery(day, edits.cooling()));
+        var discovery = once(() -> advisor.editorialDiscovery(day, edits.cooling(),rows->store.saveOpportunityInventory(week,"CATALOG",rows)));
         var audit = once(() -> advisor.audit("VIDEO", day.minusDays(83), day, 1, 10, edits.cooling()));
         var leaders = once(() -> advisor.leaders(day.minusDays(6), day, 5));
         var statuses = store.reportStatuses(week.id());
@@ -76,7 +76,7 @@ public class GrowthHubReportBuilder {
                         capture(evidence,"subscriberLeaders",()->growth.rank("SUBSCRIBERS","VIDEO",from,day,10));
                         capture(evidence,"editorialDiscovery",discovery);
                         capture(evidence,"videoAudit",audit);
-                        capture(evidence,"pendingComments",()->pendingComments(week.scheduledAt().atZoneSameInstant(ZoneId.of("Europe/Rome")).toLocalDate().minusDays(1)));
+                        capture(evidence,"pendingComments",()->pendingComments(week,week.scheduledAt().atZoneSameInstant(ZoneId.of("Europe/Rome")).toLocalDate().minusDays(1)));
                     }
                     case "matteo-segalla" -> {
                         // Internal revenue lane only: GrowthHubStore exposes it exclusively to Galli.
@@ -148,7 +148,7 @@ public class GrowthHubReportBuilder {
         };
     }
 
-    private Object pendingComments(LocalDate day) {
+    private Object pendingComments(GrowthHubStore.Week week,LocalDate day) {
         // Keep a bounded sample of recent and older unanswered threads without retaining raw text.
         int scanned=0;
         boolean complete=true;
@@ -157,10 +157,10 @@ public class GrowthHubReportBuilder {
             LocalDate from=window==0?day.minusDays(6):day.minusDays(29);
             LocalDate to=window==0?day:day.minusDays(7);
             String cursor=null;
-            for(int page=0;page<2;page++) {
+            for(int page=0;page<4;page++) {
                 var result=comments.list("CUSTOM",null,from,to,cursor,25,"published");
                 scanned+=result.comments().size();
-                int candidateLimit=window==0?15:25;
+                int candidateLimit=window==0?100:200;
                 for(var row:result.comments()) {
                     if(row.canReply()&&!row.hasChannelReply()&&pending.size()<candidateLimit)
                         pending.putIfAbsent(row.threadId(),Map.of("threadId",row.threadId(),
@@ -171,8 +171,16 @@ public class GrowthHubReportBuilder {
             }
             complete&=cursor==null||cursor.isBlank();
         }
+        var rows=new ArrayList<Map<String,Object>>();
+        for(var item:pending.values()){
+            var row=new LinkedHashMap<String,Object>(item);
+            row.put("targetId",item.get("threadId"));
+            row.put("priority",200-rows.size());
+            rows.add(row);
+        }
+        store.saveOpportunityInventory(week,"YOUTUBE_COMMENT",rows);
         return Map.of("scanned",scanned,"pendingCandidates",pending.size(),"complete",complete,
-                "items",List.copyOf(pending.values()),"note","Finestre distinte per commenti recenti e arretrati, fino a 100 letture.");
+                "items",pending.values().stream().limit(25).toList(),"note","Fino a 200 letture in due finestre; anteprima 25, inventario completo raccolto consultabile con paginazione.");
     }
 
     private void capture(Map<String,Object> evidence,String name,Supplier<?> load) {
