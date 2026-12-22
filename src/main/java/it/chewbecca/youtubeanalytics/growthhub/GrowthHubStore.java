@@ -36,7 +36,33 @@ public class GrowthHubStore {
     private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder(12);
     private final AtomicBoolean queueChanged=new AtomicBoolean(true);
     private static final int MAX_PROPOSALS=15;
-    static int proposalLimit(String member) { return Set.of("filippo","matteo-segalla").contains(member)?0:MAX_PROPOSALS; }
+    static int proposalLimit(String member) { return "matteo-galli".equals(member)?3*MAX_PROPOSALS:Set.of("simone","nicola").contains(member)?MAX_PROPOSALS:0; }
+    static String proposalLane(String member,String key) {
+        if("matteo-galli".equals(member)) {
+            if(key.startsWith("comment:"))return "YOUTUBE_COMMUNITY";
+            if(key.startsWith("ig-comment:"))return "INSTAGRAM_COMMUNITY";
+        }
+        return "EDITORIAL";
+    }
+    static int laneLimit(String member) { return proposalLimit(member)>0?MAX_PROPOSALS:0; }
+    private static String taskLaneSql() {
+        return "case when t.member_id='matteo-galli' and t.kind='COMMENT_REPLY' then 'YOUTUBE_COMMUNITY' "+
+               "when t.member_id='matteo-galli' and t.kind in ('IG_COMMENT_REPLY','IG_COMMENT_HIDE') then 'INSTAGRAM_COMMUNITY' else 'EDITORIAL' end";
+    }
+    public record LaneCapacity(int used,int active,int limit) {}
+    public Map<String,LaneCapacity> proposalCapacity(String weekId,String member) {
+        if(laneLimit(member)==0)return Map.of();
+        var result=new LinkedHashMap<String,LaneCapacity>();
+        for(String lane:"matteo-galli".equals(member)?List.of("EDITORIAL","YOUTUBE_COMMUNITY","INSTAGRAM_COMMUNITY"):List.of("EDITORIAL")) {
+            result.put(lane,new LaneCapacity(weeklyCount(weekId,member,lane),activeCount(member,lane),laneLimit(member)));
+        }
+        return result;
+    }
+    private int weeklyCount(String weekId,String member,String lane) {
+        Integer n=db.queryForObject("select count(*) from gh_proposal_registry where week_id=? and member_id=? and lane in (?, 'LEGACY')",
+                Integer.class,weekId,member,lane);
+        return n==null?0:n;
+    }
 
     public GrowthHubStore(@Value("${app.growth-hub.jdbc-url:}") String url,
                           @Value("${app.growth-hub.username:}") String username,
@@ -572,7 +598,11 @@ public class GrowthHubStore {
                 GrowthHubStore::task,memberId,weekId,now());
     }
 
-    public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore,JsonNode socialDashboard, List<HubAgenda.Slot> agenda, boolean schedulingAllowed) {}
+    public record Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore,JsonNode socialDashboard, List<HubAgenda.Slot> agenda, boolean schedulingAllowed,Map<String,LaneCapacity> proposalCapacity) {
+        public Overview(Member member,List<Report> reports,List<Task> tasks,int activeCount,int limit,JsonNode channelScore,JsonNode socialDashboard,List<HubAgenda.Slot> agenda,boolean schedulingAllowed) {
+            this(member,reports,tasks,activeCount,limit,channelScore,socialDashboard,agenda,schedulingAllowed,Map.of());
+        }
+    }
     public Overview overview(String memberId) {
         var member=member(memberId);
         if("matteo-segalla".equals(memberId))return new Overview(member,List.of(),List.of(),0,0,json.createObjectNode(),json.createObjectNode(),List.of(),schedulingAllowed());
@@ -583,7 +613,52 @@ public class GrowthHubStore {
                 """,GrowthHubStore::task,memberId,now());
         return new Overview(member,"filippo".equals(memberId)?List.of():reports(memberId),tasks,
                 activeCount(memberId),proposalLimit(memberId),channelScore(),socialDashboard(memberId),
-                HubAgenda.forMember(memberId,schedule()),schedulingAllowed());
+                HubAgenda.forMember(memberId,schedule()),schedulingAllowed(),currentCapacity(memberId));
+    }
+
+    private Map<String,LaneCapacity> currentCapacity(String member) {
+        LocalDate start=LocalDate.now(clock.withZone(ZoneId.of("Europe/Rome"))).with(java.time.DayOfWeek.MONDAY);
+        var ids=db.queryForList("select id from gh_week where week_start=? order by created_at desc limit 1",String.class,start);
+        return ids.isEmpty()?Map.of():proposalCapacity(ids.getFirst(),member);
+    }
+
+    /** Persist compact evidence, never tasks or approvals. Existing review decisions are retained. */
+    public void saveOpportunityInventory(Week week,String source,List<Map<String,Object>> rows) {
+        if(!Set.of("CATALOG","YOUTUBE_COMMENT").contains(source))throw new IllegalArgumentException("Fonte non valida");
+        if(rows.size()>2000)throw new IllegalArgumentException("Inventario oltre limite");
+        var params=new ArrayList<Object[]>();
+        for(var row:rows) {
+            String id=Objects.toString(row.get("targetId"),"");
+            if(id.isBlank()||id.length()>160)continue;
+            try {
+                String evidence=json.writeValueAsString(row);
+                if(evidence.getBytes(StandardCharsets.UTF_8).length>8192)continue;
+                double priority=row.get("priority") instanceof Number n?n.doubleValue():0;
+                if(!Double.isFinite(priority))priority=0;
+                params.add(new Object[]{week.id(),source,id,evidence,priority});
+            }catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalArgumentException("Evidenza non serializzabile",e);}
+        }
+        if(!params.isEmpty())db.batchUpdate("""
+            insert into gh_opportunity(week_id,source,target_id,evidence_json,priority) values(?,?,?,cast(? as jsonb),?)
+            on conflict(week_id,source,target_id) do update set evidence_json=excluded.evidence_json,priority=excluded.priority,updated_at=now()
+            where gh_opportunity.review_state='NEW'
+            """,params);
+    }
+    public Map<String,Object> opportunities(String weekId,String source,int page,int size) {
+        if(!Set.of("CATALOG","ARCHIVE","YOUTUBE_COMMENT","INSTAGRAM_COMMENT").contains(source)||page<0||page>100||size<1||size>100)
+            throw new IllegalArgumentException("Pagina o fonte non valida");
+        var rows=db.query("""
+            select target_id,evidence_json::text,priority,review_state,review_reason,updated_at from gh_opportunity
+            where week_id=? and source=? order by priority desc,target_id limit ? offset ?
+            """,(rs,i)->{
+                var row=new LinkedHashMap<String,Object>();
+                row.put("targetId",rs.getString(1));
+                try{row.put("evidence",json.readTree(rs.getString(2)));}catch(Exception e){throw new java.sql.SQLException("Evidenza non leggibile",e);}
+                row.put("priority",rs.getDouble(3));row.put("state",rs.getString(4));row.put("reason",rs.getString(5));row.put("updatedAt",rs.getObject(6,OffsetDateTime.class));
+                return row;
+            },weekId,source,size+1,(long)page*size);
+        return Map.of("weekId",weekId,"source",source,"page",page,"hasNext",rows.size()>size,
+                "items",rows.stream().limit(size).toList());
     }
 
     /** Shared editorial/analytics snapshot only; no private member task payloads or raw comments. */
@@ -606,22 +681,25 @@ public class GrowthHubStore {
         return result;
     }
 
-    private int activeCount(String member) {
-        Integer count=db.queryForObject("""
+    private int activeCount(String member) { return activeCount(member,null); }
+    private int activeCount(String member,String lane) {
+        String sql="""
                 select count(*) from gh_task t join gh_week w on w.id=t.week_id
                 where t.member_id=? and w.expires_at>? and t.kind<>'MANUAL' and (
                     (t.status='PENDING' and t.expires_at>?) or t.status='EXECUTING'
                     or (t.status='APPROVED' and ((t.kind='MANUAL' and t.expires_at>?)
                          or (t.kind<>'MANUAL' and greatest(t.execution_due_at,t.execution_retry_at)>?))))
-                """,Integer.class,member,now(),now(),now(),now().minusHours(24));
+                """;
+        var args=new ArrayList<Object>(List.of(member,now(),now(),now(),now().minusHours(24)));
+        if(lane!=null){sql+=" and ("+taskLaneSql()+")=?";args.add(lane);}
+        Integer count=db.queryForObject(sql,Integer.class,args.toArray());
         return count==null?0:count;
     }
 
     private boolean canPropose(Week week,String member,String key) {
-        int limit=proposalLimit(member);
-        if(activeCount(member)>=limit)return false;
-        Integer weekly=db.queryForObject("select count(*) from gh_proposal_registry where week_id=? and member_id=?",Integer.class,week.id(),member);
-        if(weekly!=null&&weekly>=limit)return false;
+        int limit=laneLimit(member);
+        String lane=proposalLane(member,key);
+        if(limit==0||activeCount(member,lane)>=limit||weeklyCount(week.id(),member,lane)>=limit)return false;
         Integer duplicates=db.queryForObject("""
                 select count(*) from gh_proposal_registry p
                 where p.member_id=? and p.key_hash=? and (p.week_id=? or p.discarded_at>?)
@@ -640,7 +718,7 @@ public class GrowthHubStore {
 
     public void assertCanStage(Week week,String member,String key) {
         if(!canPropose(week,member,key))
-            throw new ResponseStatusException(CONFLICT,"Limite di "+proposalLimit(member)+" proposte, intervento già presente/scartato o periodo di osservazione di 14 giorni non concluso");
+            throw new ResponseStatusException(CONFLICT,"Limite di "+laneLimit(member)+" proposte per "+proposalLane(member,key)+", intervento già presente/scartato o periodo di osservazione di 14 giorni non concluso");
     }
 
     private boolean unchangedExpired(String member,TaskInput input) {
@@ -656,9 +734,9 @@ public class GrowthHubStore {
         String id=uuid();
         var time=now();
         db.update("""
-                insert into gh_proposal_registry(week_id,member_id,key_hash,created_at)
-                values(?,?,?,?)
-                """,week.id(),member,digest(input.key()),time);
+                insert into gh_proposal_registry(week_id,member_id,key_hash,created_at,lane)
+                values(?,?,?,?,?)
+                """,week.id(),member,digest(input.key()),time,proposalLane(member,input.key()));
         db.update("""
                 insert into gh_task(id,week_id,member_id,kind,target_id,dedupe_key,title,reason,before_text,after_text,
                 source_id,source_revision,source_choice,status,created_at,expires_at,durable_payload)
