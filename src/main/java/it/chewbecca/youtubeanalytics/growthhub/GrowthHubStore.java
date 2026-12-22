@@ -743,6 +743,17 @@ public class GrowthHubStore {
                 values(?,?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?,?,?)
                 """,id,week.id(),member,input.kind(),input.targetId(),input.key(),input.title(),input.reason(),input.beforeText(),
                 input.afterText(),input.sourceId(),input.sourceRevision(),input.sourceChoice(),time,GrowthHubCoordinator.taskApprovalExpiry(week,input.kind()),durable);
+        // Mark evidence as proposed only after the actual PENDING task exists, in the same transaction.
+        if(Set.of("VIDEO_TITLE","VIDEO_DESCRIPTION").contains(input.kind())) {
+            db.update("update gh_opportunity set review_state='PROPOSED',review_reason=?,updated_at=now() where week_id=? and source in ('CATALOG','ARCHIVE') and target_id=?",
+                    "PENDING task "+id,week.id(),input.targetId());
+        } else if("COMMENT_REPLY".equals(input.kind())) {
+            db.update("update gh_opportunity set review_state='PROPOSED',review_reason=?,updated_at=now() where week_id=? and source='YOUTUBE_COMMENT' and target_id=?",
+                    "PENDING task "+id,week.id(),input.targetId());
+        } else if(Set.of("IG_COMMENT_REPLY","IG_COMMENT_HIDE").contains(input.kind())) {
+            db.update("update gh_opportunity set review_state='PROPOSED',review_reason=?,updated_at=now() where week_id=? and source='INSTAGRAM_COMMENT' and target_id=?",
+                    "PENDING task "+id,week.id(),input.targetId());
+        }
         return findTask(id);
     }
 
