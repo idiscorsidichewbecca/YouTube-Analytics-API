@@ -55,6 +55,9 @@ public class ChewbeccaGrowthHubMcpTools {
             tool.tool("chewbecca_hub_test_finish","Conferma esito reale dello step di test già preso; specifica SUCCESS solo dopo verifica, oppure FAILED con blocco concreto. Non approva, non pubblica, non ripete lo step.",
                 Map.of("run_id",text(),"job",strings("RECENT","MID","HISTORICAL","RESULTS"),"outcome",strings("SUCCESS","FAILED"),"detail",text()),List.of("run_id","job","outcome","detail"),APPROVAL,
                 args->out(hub.finishTest(required(args,"run_id"),required(args,"job"),"SUCCESS".equals(required(args,"outcome")),required(args,"detail")))),
+            tool.tool("chewbecca_hub_opportunities",DATA+"Legge inventario persistente e paginato di candidati informativi. Nessuna approvazione o pubblicazione. Verifica contesto e cooldown prima dello staging.",
+                Map.of("week_id",text(),"source",strings("CATALOG","ARCHIVE","YOUTUBE_COMMENT","INSTAGRAM_COMMENT"),"page",integer(),"size",integer()),
+                List.of("week_id","source"),READ,args->out(store.opportunities(required(args,"week_id"),required(args,"source"),num(args,"page",0),num(args,"size",25)))),
             tool.tool("chewbecca_hub_member_report",DATA+"""
                 Legge il report di una persona per la settimana indicata, insieme alle attività già registrate.
                 Sono dati interni del canale. L'accesso MCP è dell'amministratore, non un login individuale.
@@ -69,15 +72,15 @@ public class ChewbeccaGrowthHubMcpTools {
                     var overview=store.overview(member);
                     return out(Map.of("week",store.week(week),"reports",overview.reports().stream()
                             .filter(r->r.weekId().equals(week)).toList(),"tasks",store.tasks(member,week),
-                            "activeCount",overview.activeCount(),"limit",overview.limit(),
+                            "activeCount",overview.activeCount(),"limit",overview.limit(),"proposalCapacity",store.proposalCapacity(week,member),
                             "expired",overview.tasks().stream().filter(t->"EXPIRED".equals(t.status())).limit(10).toList()));
                 }),
             tool.tool("chewbecca_hub_stage_video_action",DATA+"""
                 Registra una proposta testuale precisa assegnata al responsabile indicato per una settimana aperta.
-                Galli: performance; Segalla: monetizzazione; Nicola: SEO; Simone: metadati di contenuti già caricati;
-                Filippo usa esclusivamente il tool di staging copertine; Pietro è di sola consulenza. Nessuna immagine o MP4 in questo tool.
+                Galli: performance e monetizzazione; Nicola: SEO; Simone: metadati di contenuti già caricati;
+                Filippo è dedicato ai quiz; Segalla non ha attività; Pietro è di sola consulenza. Nessuna immagine o MP4 in questo tool.
                 Prima usa metriche, contesto e storico del video per verificare pertinenza e cooldown.
-                Massimo 15 proposte a persona, anche considerando quelle ancora attive delle settimane passate.
+                Massimo 15 proposte editoriali per responsabile, anche contando quelle attive delle settimane passate. Galli ha ulteriori due corsie indipendenti, 15 commenti YouTube e 15 Instagram.
                 Se una proposta è scaduta, riproponila soltanto se nuovi dati giustificano un nuovo intervento.
                 Per TITLE genera tre alternative distinte e indica una sola scelta A/B/C. Per DESCRIPTION
                 fornisci un testo completo e scelta A; mantieni link e capitoli esistenti. Non fare supposizioni.
