@@ -23,4 +23,10 @@ CREATE TABLE IF NOT EXISTS gh_opportunity (
   CHECK(octet_length(evidence_json::text)<=8192)
 );
 CREATE INDEX IF NOT EXISTS gh_opportunity_queue_idx ON gh_opportunity(week_id,source,review_state,priority DESC,target_id);
+-- Existing dedicated app role, if provisioned. No new role or credential.
+DO $ BEGIN
+  IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='chewbecca_growth_app') THEN
+    GRANT SELECT,INSERT,UPDATE ON gh_opportunity TO chewbecca_growth_app;
+  END IF;
+END $;
 COMMIT;
