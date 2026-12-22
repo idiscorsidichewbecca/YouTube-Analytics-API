@@ -164,8 +164,15 @@ class GrowthHubCoordinatorTest {
         assertThatThrownBy(()->GrowthHubCoordinator.taskExecutionAt(week,"VIDEO_THUMBNAIL")).isInstanceOf(IllegalArgumentException.class);
         assertThat(GrowthHubStore.proposalLimit("filippo")).isZero();
         assertThat(GrowthHubStore.proposalLimit("matteo-segalla")).isZero();
-        for(String member:java.util.List.of("simone","nicola","matteo-galli"))
+        for(String member:java.util.List.of("simone","nicola"))
             assertThat(GrowthHubStore.proposalLimit(member)).isEqualTo(15);
+        assertThat(GrowthHubStore.proposalLimit("matteo-galli")).isEqualTo(45);
+        assertThat(GrowthHubStore.laneLimit("matteo-galli")).isEqualTo(15);
+        assertThat(GrowthHubStore.proposalLane("matteo-galli","video:123")).isEqualTo("EDITORIAL");
+        assertThat(GrowthHubStore.proposalLane("matteo-galli","comment:123")).isEqualTo("YOUTUBE_COMMUNITY");
+        assertThat(GrowthHubStore.proposalLane("matteo-galli","ig-comment:123")).isEqualTo("INSTAGRAM_COMMUNITY");
+        assertThat(GrowthHubStore.laneLimit("filippo")).isZero();
+        assertThat(GrowthHubStore.laneLimit("matteo-segalla")).isZero();
     }
     @Test void quotaRetryUsesEditorialDay() {
         var editorial=OffsetDateTime.parse("2026-12-20T19:00:00+01:00");

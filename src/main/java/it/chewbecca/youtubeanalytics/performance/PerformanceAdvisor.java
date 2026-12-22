@@ -214,6 +214,10 @@ public class PerformanceAdvisor {
 
     /** Current editorial opportunities, independent of publication-year and first-week reach retention. */
     public Map<String,Object> editorialDiscovery(LocalDate through,Set<String> cooling) {
+        return editorialDiscovery(through,cooling,rows->{});
+    }
+
+    public Map<String,Object> editorialDiscovery(LocalDate through,Set<String> cooling,java.util.function.Consumer<List<Map<String,Object>>> inventorySink) {
         LocalDate end=through.isAfter(lastConservativeDay())?lastConservativeDay():through;
         LocalDate start=end.minusDays(6),priorEnd=start.minusDays(1),priorStart=priorEnd.minusDays(6);
         String owner=channel();
@@ -224,6 +228,22 @@ public class PerformanceAdvisor {
         var ids=List.copyOf(unique.keySet());
         var recent=analytics.advisorViewTotals(ids,start,end);
         var previous=analytics.advisorViewTotals(ids,priorStart,priorEnd);
+        // Persist only compact data; the existing report remains bounded.
+        var candidatesForQueue=new ArrayList<Map<String,Object>>();
+        for(var video:inventory) {
+            var row=new LinkedHashMap<String,Object>();
+            row.put("targetId",video.videoId());
+            row.put("title",video.title());
+            row.put("publishedAt",video.publishedAt().toString());
+            row.put("recentViews",recent.get(video.videoId()));
+            row.put("previousViews",previous.get(video.videoId()));
+            row.put("from",start.toString());row.put("to",end.toString());
+            row.put("previousFrom",priorStart.toString());row.put("previousTo",priorEnd.toString());
+            row.put("cooldown",cooling.contains(video.videoId()));
+            row.put("priority",editorialPriority(video,end,recent,previous));
+            candidatesForQueue.add(row);
+        }
+        inventorySink.accept(candidatesForQueue);
         var chosen=new ArrayList<VideoMetadata>();
         // A separate rotating selection gives dormant videos a place even with zero recent traffic.
         for(int group=0;group<4;group++){
