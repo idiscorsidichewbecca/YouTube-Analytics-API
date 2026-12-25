@@ -47,7 +47,14 @@ public class HubPush {
     public HubPush(GrowthHubStore store, CredentialCryptoService crypto, Clock clock, HubYouTubeFeed youtube) {
         this.store=store; this.db=store.hubDatabase(); this.crypto=crypto; this.clock=clock;this.youtube=youtube;
     }
-    @PostConstruct void start() { worker.scheduleWithFixedDelay(this::tick,12,45,TimeUnit.SECONDS); }
+    @org.springframework.beans.factory.annotation.Value("${app.schedulers.enabled:true}")
+    private boolean schedulersEnabled = true;
+
+    @PostConstruct void start() {
+        if (schedulersEnabled) {
+            worker.scheduleWithFixedDelay(this::tick,12,45,TimeUnit.SECONDS);
+        }
+    }
     @PreDestroy void stop() { worker.shutdownNow(); }
 
     // Only browser push services. Never follow redirects or send requests to arbitrary URLs.

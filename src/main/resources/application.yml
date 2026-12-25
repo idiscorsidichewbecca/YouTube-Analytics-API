@@ -50,6 +50,8 @@ springdoc:
   api-docs:
     path: /v3/api-docs
 app:
+  schedulers:
+    enabled: ${APP_SCHEDULERS_ENABLED:false}
   growth-hub:
     enabled: ${APP_GROWTH_HUB_ENABLED:false}
     jdbc-url: ${GROWTH_HUB_JDBC_URL:}

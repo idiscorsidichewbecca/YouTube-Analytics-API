@@ -4,7 +4,6 @@ import it.chewbecca.youtubeanalytics.community.CommunityReplyRepository;
 import it.chewbecca.youtubeanalytics.oauth.YoutubeOAuthService.ChannelDisconnected;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -12,7 +11,6 @@ import java.time.Clock;
 import java.time.Duration;
 
 @Component
-@EnableScheduling
 public class StudioDataRetention {
     private final JdbcTemplate jdbc;
     private final CommunityReplyRepository comments;

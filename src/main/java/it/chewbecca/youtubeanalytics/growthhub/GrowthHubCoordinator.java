@@ -62,7 +62,14 @@ public class GrowthHubCoordinator {
         this.community=community;this.memory=memory;this.clock=clock;this.dryRun=dryRun;this.changes=changes;this.captions=captions;this.growth=growth;this.channelScore=channelScore;this.instagram=instagram;this.budget=budget;
     }
 
-    @PostConstruct void start() { worker.scheduleWithFixedDelay(this::safeTick,10,60,TimeUnit.SECONDS); }
+    @org.springframework.beans.factory.annotation.Value("${app.schedulers.enabled:true}")
+    private boolean schedulersEnabled = true;
+
+    @PostConstruct void start() {
+        if (schedulersEnabled) {
+            worker.scheduleWithFixedDelay(this::safeTick,10,60,TimeUnit.SECONDS);
+        }
+    }
     @PreDestroy void stop() { worker.shutdownNow(); }
 
     // Manual runs share the native report worker. External jobs are leased to a connected

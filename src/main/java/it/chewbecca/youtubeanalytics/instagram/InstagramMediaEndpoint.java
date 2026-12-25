@@ -6,7 +6,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.bind.annotation.*;
@@ -27,7 +26,6 @@ public class InstagramMediaEndpoint {
     }
 }
 @Configuration(proxyBeanMethods=false)
-@EnableScheduling
 @ConditionalOnProperty(name="app.instagram.enabled",havingValue="true")
 class InstagramMediaSecurity {
     @Bean @Order(-100)
