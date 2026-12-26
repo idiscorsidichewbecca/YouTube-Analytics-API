@@ -41,6 +41,39 @@ class InstagramReelWorker {
         this.live = live;
     }
 
+    // Allow Reel publishing during a global pause only with an explicit override.
+    // When Spring scheduling is active, @Scheduled alone owns this task.
+    @Value("${app.schedulers.enabled:true}")
+    private boolean globalScheduling;
+
+    @Value("${app.instagram.reel-publisher-only:false}")
+    private boolean publisherOnly;
+
+    private java.util.concurrent.ScheduledExecutorService publisher;
+
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    synchronized void startPublisher() {
+        if (globalScheduling || !publisherOnly || !live || publisher != null) return;
+        publisher = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "instagram-reel-publisher");
+            thread.setDaemon(true);
+            return thread;
+        });
+        publisher.scheduleWithFixedDelay(() -> {
+            try {
+                advance();
+            } catch (RuntimeException ex) {
+                LOG.error("Instagram Reel publisher tick failed: {}", ex.getClass().getSimpleName());
+            }
+        }, 0, 30, java.util.concurrent.TimeUnit.SECONDS);
+        LOG.info("Instagram Reel publisher started independently; global scheduling remains paused");
+    }
+
+    @jakarta.annotation.PreDestroy
+    synchronized void stopPublisher() {
+        if (publisher != null) publisher.shutdown();
+    }
+
     @Scheduled(fixedDelay = 30_000)
     void advance() {
         if (!live) return;
