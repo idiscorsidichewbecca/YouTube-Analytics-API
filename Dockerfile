@@ -41,6 +41,5 @@ EXPOSE 10000
 # Small Render instance. Limit glibc arenas and return idle native pages.
 ENV MALLOC_ARENA_MAX=2
 # Favor startup and memory over peak JIT throughput. Keep heap headroom for media.
-ENTRYPOINT ["sh", "-ec", "umask 077; java -Xmx96m -cp /app:/app/h2.jar H2Inspection; exec java \"$@\"", "java", "-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=64m", \
-    "-XX:MinHeapFreeRatio=20", "-XX:MaxHeapFreeRatio=35", "-XX:-ShrinkHeapInSteps", \
-    "-XX:TrimNativeHeapInterval=60000", "-Xms32m", "-Xmx160m", "-Xss512k", "-XX:+UseSerialGC", "-Djava.awt.headless=true", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar", "--app.instagram.reel-publisher-only=false", "--app.schedulers.enabled=false", "--app.growth-hub.enabled=false"]
+# H2-only recovery mode: keep external jobs off until the accounts and queue are reconciled.
+ENTRYPOINT ["sh","-ec","umask 077; if [ -f /var/data/chewbecca-youtube.mv.db ]; then java -Xmx96m -cp /app:/app/h2.jar H2Inspection; fi; exec java \"$@\"","java","-XX:TieredStopAtLevel=1","-XX:ReservedCodeCacheSize=64m","-XX:MinHeapFreeRatio=20","-XX:MaxHeapFreeRatio=35","-XX:-ShrinkHeapInSteps","-XX:TrimNativeHeapInterval=60000","-Xms32m","-Xmx160m","-Xss512k","-XX:+UseSerialGC","-Djava.awt.headless=true","-XX:+ExitOnOutOfMemoryError","-jar","/app/app.jar","--app.instagram.reel-publisher-only=false","--app.schedulers.enabled=false","--app.growth-hub.enabled=false"]
