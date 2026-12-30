@@ -22,6 +22,9 @@ RUN java -Djava.awt.headless=true build-tools/GenerateHubIcons.java src/main/res
 RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubApiBudgetTest,GrowthHubCoordinatorTest,HubAgendaTest,HubYouTubeFeedTest,GrowthHubGalliReportTest,GrowthHubMemoryGuardTest,YoutubeCatalogServiceTest,YouTubeReportingClientStreamTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest,ThumbnailStyleReferencesTest,ThumbnailAdviceTest
 
 
+COPY build-tools/H2Inspection.java /tmp/H2Inspection.java
+RUN javac -d /tmp /tmp/H2Inspection.java && cp /root/.m2/repository/com/h2database/h2/*/h2-*.jar /tmp/h2.jar && test -s /tmp/h2.jar
+
 FROM eclipse-temurin:21-jre-jammy
 
 RUN apt-get update \
@@ -32,11 +35,12 @@ WORKDIR /app
 
 COPY --from=build /app/target/*.jar app.jar
 
+COPY --from=build /tmp/H2Inspection.class /tmp/h2.jar /app/
 EXPOSE 10000
 
 # Small Render instance. Limit glibc arenas and return idle native pages.
 ENV MALLOC_ARENA_MAX=2
 # Favor startup and memory over peak JIT throughput. Keep heap headroom for media.
-ENTRYPOINT ["java", "-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=64m", \
+ENTRYPOINT ["sh", "-ec", "umask 077; java -Xmx96m -cp /app:/app/h2.jar H2Inspection; exec java \"$@\"", "java", "-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=64m", \
     "-XX:MinHeapFreeRatio=20", "-XX:MaxHeapFreeRatio=35", "-XX:-ShrinkHeapInSteps", \
-    "-XX:TrimNativeHeapInterval=60000", "-Xms32m", "-Xmx160m", "-Xss512k", "-XX:+UseSerialGC", "-Djava.awt.headless=true", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+    "-XX:TrimNativeHeapInterval=60000", "-Xms32m", "-Xmx160m", "-Xss512k", "-XX:+UseSerialGC", "-Djava.awt.headless=true", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar", "--app.instagram.reel-publisher-only=false", "--app.schedulers.enabled=false", "--app.growth-hub.enabled=false"]
