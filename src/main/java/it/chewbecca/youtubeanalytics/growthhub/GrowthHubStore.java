@@ -36,7 +36,8 @@ public class GrowthHubStore {
     private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder(12);
     private final AtomicBoolean queueChanged=new AtomicBoolean(true);
     private static final int MAX_PROPOSALS=15;
-    static int proposalLimit(String member) { return "matteo-galli".equals(member)?3*MAX_PROPOSALS:Set.of("simone","nicola").contains(member)?MAX_PROPOSALS:0; }
+    static final int COMMUNITY_TARGET=30;
+    static int proposalLimit(String member) { return "matteo-galli".equals(member)?COMMUNITY_TARGET+MAX_PROPOSALS:Set.of("simone","nicola").contains(member)?MAX_PROPOSALS:0; }
     static String proposalLane(String member,String key) {
         if("matteo-galli".equals(member)) {
             if(key.startsWith("comment:"))return "YOUTUBE_COMMUNITY";
@@ -45,6 +46,12 @@ public class GrowthHubStore {
         return "EDITORIAL";
     }
     static int laneLimit(String member) { return proposalLimit(member)>0?MAX_PROPOSALS:0; }
+    static boolean communityLane(String lane) {
+        return "YOUTUBE_COMMUNITY".equals(lane)||"INSTAGRAM_COMMUNITY".equals(lane);
+    }
+    static int communityRemaining(int usedYoutube,int usedInstagram,int activeYoutube,int activeInstagram) {
+        return Math.max(0,COMMUNITY_TARGET-Math.max(usedYoutube+usedInstagram,activeYoutube+activeInstagram));
+    }
     private static String taskLaneSql() {
         return "case when t.member_id='matteo-galli' and t.kind='COMMENT_REPLY' then 'YOUTUBE_COMMUNITY' "+
                "when t.member_id='matteo-galli' and t.kind in ('IG_COMMENT_REPLY','IG_COMMENT_HIDE') then 'INSTAGRAM_COMMUNITY' else 'EDITORIAL' end";
@@ -53,8 +60,14 @@ public class GrowthHubStore {
     public Map<String,LaneCapacity> proposalCapacity(String weekId,String member) {
         if(laneLimit(member)==0)return Map.of();
         var result=new LinkedHashMap<String,LaneCapacity>();
-        for(String lane:"matteo-galli".equals(member)?List.of("EDITORIAL","YOUTUBE_COMMUNITY","INSTAGRAM_COMMUNITY"):List.of("EDITORIAL")) {
-            result.put(lane,new LaneCapacity(weeklyCount(weekId,member,lane),activeCount(member,lane),laneLimit(member)));
+        result.put("EDITORIAL",new LaneCapacity(weeklyCount(weekId,member,"EDITORIAL"),activeCount(member,"EDITORIAL"),laneLimit(member)));
+        if("matteo-galli".equals(member)){
+            int ytUsed=weeklyCount(weekId,member,"YOUTUBE_COMMUNITY"),igUsed=weeklyCount(weekId,member,"INSTAGRAM_COMMUNITY");
+            int ytActive=activeCount(member,"YOUTUBE_COMMUNITY"),igActive=activeCount(member,"INSTAGRAM_COMMUNITY");
+            // Shared capacity: each lane may use the remaining slots, but never both.
+            int remaining=communityRemaining(ytUsed,igUsed,ytActive,igActive);
+            result.put("YOUTUBE_COMMUNITY",new LaneCapacity(ytUsed,ytActive,ytUsed+remaining));
+            result.put("INSTAGRAM_COMMUNITY",new LaneCapacity(igUsed,igActive,igUsed+remaining));
         }
         return result;
     }
@@ -707,7 +720,11 @@ public class GrowthHubStore {
     private boolean canPropose(Week week,String member,String key) {
         int limit=laneLimit(member);
         String lane=proposalLane(member,key);
-        if(limit==0||activeCount(member,lane)>=limit||weeklyCount(week.id(),member,lane)>=limit)return false;
+        if(limit==0)return false;
+        if(communityLane(lane)){
+            if(communityRemaining(weeklyCount(week.id(),member,"YOUTUBE_COMMUNITY"),weeklyCount(week.id(),member,"INSTAGRAM_COMMUNITY"),
+                    activeCount(member,"YOUTUBE_COMMUNITY"),activeCount(member,"INSTAGRAM_COMMUNITY"))==0)return false;
+        }else if(activeCount(member,lane)>=limit||weeklyCount(week.id(),member,lane)>=limit)return false;
         Integer duplicates=db.queryForObject("""
                 select count(*) from gh_proposal_registry p
                 where p.member_id=? and p.key_hash=? and (p.week_id=? or p.discarded_at>?)
@@ -726,7 +743,7 @@ public class GrowthHubStore {
 
     public void assertCanStage(Week week,String member,String key) {
         if(!canPropose(week,member,key))
-            throw new ResponseStatusException(CONFLICT,"Limite di "+laneLimit(member)+" proposte per "+proposalLane(member,key)+", intervento già presente/scartato o periodo di osservazione di 14 giorni non concluso");
+            throw new ResponseStatusException(CONFLICT,"Limite di "+(communityLane(proposalLane(member,key))?COMMUNITY_TARGET+" proposte community complessive":laneLimit(member)+" proposte per "+proposalLane(member,key))+", intervento già presente/scartato o periodo di osservazione di 14 giorni non concluso");
     }
 
     private boolean unchangedExpired(String member,TaskInput input) {
@@ -819,6 +836,67 @@ public class GrowthHubStore {
     private void audit(Task t,String actor,String event) {
         db.update("insert into gh_audit(id,week_id,task_id,member_id,revision,event) values(?,?,?,?,?,?)",
                 uuid(),t.weekId(),t.id(),actor,t.revision(),event);
+    }
+
+    /** Only the authenticated community assignee can edit a still-pending reply. */
+    static boolean editableReply(String member,String kind) {
+        return "matteo-galli".equals(member)&&Set.of("COMMENT_REPLY","IG_COMMENT_REPLY").contains(kind);
+    }
+
+    static String validateEditedReply(String kind,String reply,String original) {
+        int max="IG_COMMENT_REPLY".equals(kind)?1000:2000;
+        String checked=Objects.toString(reply,"").strip();
+        if(checked.isBlank()||checked.length()>max||checked.equals(original))
+            throw new ResponseStatusException(BAD_REQUEST,"Risposta non valida: da 1 a "+max+" caratteri, diversa dal commento originale");
+        return checked;
+    }
+
+    public Task editReply(Member member,String id,int revision,String reply) {
+        if(!"matteo-galli".equals(member.id()))throw new ResponseStatusException(FORBIDDEN,"Solo Matteo Galli può modificare le risposte");
+        return tx.execute(s->{
+            lockMember(member.id());
+            var task=one(db.query("select * from gh_task where id=? and member_id=? for update",GrowthHubStore::task,id,member.id()),"Attività non trovata");
+            var week=week(task.weekId());
+            if(task.revision()!=revision)throw new ResponseStatusException(CONFLICT,"Revisione non aggiornata");
+            if(!editableReply(member.id(),task.kind())||!"PENDING".equals(task.status())
+                    ||!List.of("READY","PARTIAL").contains(week.status())||!now().isBefore(task.expiresAt())
+                    ||!now().isBefore(GrowthHubCoordinator.taskExecutionAt(week,task.kind())))
+                throw new ResponseStatusException(CONFLICT,"Risposta non modificabile: serve una proposta in attesa, non scaduta");
+            String edited=validateEditedReply(task.kind(),reply,task.beforeText());
+            if(edited.equals(task.afterText()))return task;
+            String payload=db.queryForObject("select durable_payload from gh_task where id=?",String.class,id);
+            String next;
+            try {
+                if("IG_COMMENT_REPLY".equals(task.kind())) {
+                    var d=json.readValue(payload,GrowthHubInstagram.Draft.class);
+                    // Preserve and verify all provider identifiers and the original comment.
+                    if(!GrowthHubCoordinator.sameApproval(task,GrowthHubCoordinator.instagramInput(d,task.reason())))
+                        throw new ResponseStatusException(CONFLICT,"Bozza Instagram non coerente");
+                    next=json.writeValueAsString(new GrowthHubInstagram.Draft(d.id(),d.owner(),d.media(),d.comment(),d.action(),d.before(),edited));
+                } else {
+                    // The local YouTube draft is immutable until the approved execution. Store
+                    // its original exact text once, so subsequent edits still validate the source.
+                    String source=payload==null?task.afterText():json.readTree(payload).path("sourceReply").asText(null);
+                    if(source==null||source.isBlank())throw new ResponseStatusException(CONFLICT,"Bozza YouTube non coerente");
+                    next=json.writeValueAsString(Map.of("sourceReply",source));
+                }
+            }catch(ResponseStatusException e){throw e;}
+            catch(Exception e){throw new ResponseStatusException(CONFLICT,"Bozza della risposta non leggibile",e);}
+            if(db.update("update gh_task set after_text=?,durable_payload=?,revision=revision+1 where id=? and revision=? and status='PENDING'",edited,next,id,revision)!=1)
+                throw new ResponseStatusException(CONFLICT,"Revisione non aggiornata");
+            var updated=findTask(id);audit(updated,member.id(),"REPLY_EDITED");return updated;
+        });
+    }
+
+    /** Source reply is only read from the exact execution-claimed revision; legacy drafts use the task text. */
+    String executionSourceReply(Task task) {
+        String body=db.queryForObject("select durable_payload from gh_task where id=? and status='EXECUTING' and revision=?",String.class,task.id(),task.revision());
+        if(body==null)return task.afterText();
+        try {
+            String source=json.readTree(body).path("sourceReply").asText(null);
+            if(source==null||source.isBlank())throw new IllegalStateException("Testo sorgente mancante");
+            return source;
+        }catch(Exception e){throw new IllegalStateException("Bozza YouTube non valida",e);}
     }
 
     public Task decide(Member member,String id,int revision,String decision) {
@@ -1005,3 +1083,4 @@ public class GrowthHubStore {
         });
     }
 }
+
