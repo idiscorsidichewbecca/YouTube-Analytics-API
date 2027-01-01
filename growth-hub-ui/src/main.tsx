@@ -247,6 +247,8 @@ function App(){
  const [tab,setTab]=useState<Tab>('tasks'),[filter,setFilter]=useState<'all'|'pending'|'ongoing'>('all');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[toast,setToast]=useState('');
  const [selected,setSelected]=useState<Task|null>(null),[confirm,setConfirm]=useState<'APPROVED'|'REJECTED'|'DONE'|null>(null);
+ const [replyEdit,setReplyEdit]=useState<string|null>(null);
+ useEffect(()=>{setReplyEdit(null)},[selected?.id,selected?.revision]);
  const [accounts,setAccounts]=useState<LoginProfile[]>([]),[resetting,setResetting]=useState<LoginProfile|null>(null),[resetValue,setResetValue]=useState('');
  const runId=useRef(0);
  const timer=useRef<number|undefined>(undefined);
@@ -293,7 +295,7 @@ function App(){
    if(event.key==='Escape'&&!busy){setSelected(null);setConfirm(null)}
    if(event.key!=='Tab')return;
    const sheet=document.querySelector<HTMLElement>('.sheet');
-   const controls=Array.from(sheet?.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled])')||[]);
+   const controls=Array.from(sheet?.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled])')||[]);
    const first=controls[0],last=controls[controls.length-1];
    if(!first||!last)return;
    if(event.shiftKey&&(document.activeElement===first||document.activeElement===sheet)){event.preventDefault();last.focus()}
@@ -374,8 +376,20 @@ function App(){
   if(initial)void api('/growth-hub/session/logout',{mode:initial.role,header:initial.token},'POST').catch(()=>{});
   runId.current++;setSession(null);setInitial(null);setData(null);setMembers([]);setAccounts([]);setConfig(null);setProfile('');setSelected(null);setResetting(null);setResetValue('');setPassword('');setPasswordAgain('');setUser('');setError('');setToast('');setBusy(false);setTab('tasks');setLegacy(false);setFirstMode(false);setInviteCode('');setIssuedInvite(null)
  }
+ async function saveReply(){
+  if(!session||session.mode!=='member'||data?.member.id!=='matteo-galli'||!selected||replyEdit===null||!pending(selected))return;
+  const exact=replyEdit.trim(),max=selected.kind==='IG_COMMENT_REPLY'?1000:2000;
+  if(!exact||exact.length>max||exact===selected.beforeText){setError('Inserisci una risposta valida e diversa dal commento originale.');return}
+  setBusy(true);setError('');
+  try{
+   const updated=await api<Task>('/growth-hub/tasks/'+encodeURIComponent(selected.id)+'/reply',session,'POST',{revision:selected.revision,reply:exact});
+   setSelected(updated);setReplyEdit(null);setData(current=>current?{...current,tasks:current.tasks.map(t=>t.id===updated.id?updated:t)}:current);
+   notify('Risposta aggiornata. Approvala per programmare la pubblicazione.');
+  }catch(e){setError(e instanceof Error?e.message:'Modifica non riuscita')}
+  finally{setBusy(false)}
+ }
  async function decide(){
-  if(!session||session.mode!=='member'||!selected||!confirm)return;
+  if(!session||session.mode!=='member'||!selected||!confirm||replyEdit!==null)return;
   setBusy(true);setError('');
   try{
    await api('/growth-hub/tasks/'+encodeURIComponent(selected.id)+'/decision',session,'POST',{revision:selected.revision,decision:confirm});
@@ -447,7 +461,7 @@ function App(){
    {!emptyProfile&&!storyProfile&&!quizProfile&&tab==='tasks'&&<>
     <section className="hero-card inbox-summary"><div className="summary-title"><Icon name="clock" size={20}/><span>Da approvare</span></div><div className="hero-number"><strong>{pendingTasks.length}</strong><span>{pendingTasks.length===1?'modifica':'modifiche'}</span></div>{pendingTasks.length>0?<p className="summary-note">Le modifiche approvate vengono eseguite nel rispettivo batch programmato.</p>:<p className="summary-note">Nessuna decisione in sospeso.</p>}</section>
     <div className="quick-stats"><button onClick={()=>setFilter('ongoing')}><Icon name="clock"/><strong>{ongoingTasks.length}</strong><span>In programma</span></button><button onClick={()=>setTab('results')}><Icon name="check"/><strong>{finished.filter(t=>['COMPLETED','SUCCEEDED'].includes(state(t))).length}</strong><span>Completate</span></button><button onClick={()=>setTab('results')}><Icon name="warning"/><strong>{attention}</strong><span>Da verificare</span></button></div>
-    {data.proposalCapacity&&Object.keys(data.proposalCapacity).length>0&&<section className="panel"><div className="panel-heading"><h3>Capacità settimanale</h3></div>{Object.entries(data.proposalCapacity).map(([lane,c])=><p key={lane} className="muted">{({EDITORIAL:'Ottimizzazioni editoriali',YOUTUBE_COMMUNITY:'Community YouTube',INSTAGRAM_COMMUNITY:'Community Instagram'} as Record<string,string>)[lane]||lane}: {c.used}/{c.limit} registrate · {c.active} attive</p>)}</section>}
+    {data.proposalCapacity&&Object.keys(data.proposalCapacity).length>0&&<section className="panel"><div className="panel-heading"><h3>Capacità settimanale</h3></div>{data.member.id==='matteo-galli'&&data.proposalCapacity.YOUTUBE_COMMUNITY&&data.proposalCapacity.INSTAGRAM_COMMUNITY&&<p className="muted"><strong>Community: {data.proposalCapacity.YOUTUBE_COMMUNITY.used+data.proposalCapacity.INSTAGRAM_COMMUNITY.used}/30 proposte</strong> · obiettivo settimanale YouTube e Instagram</p>}{Object.entries(data.proposalCapacity).map(([lane,c])=><p key={lane} className="muted">{({EDITORIAL:'Ottimizzazioni editoriali',YOUTUBE_COMMUNITY:'Community YouTube',INSTAGRAM_COMMUNITY:'Community Instagram'} as Record<string,string>)[lane]||lane}: {lane.endsWith('_COMMUNITY')?c.used+' registrate':c.used+'/'+c.limit+' registrate'} · {c.active} attive</p>)}</section>}
     <div className="section-title"><h2>Proposte</h2><small>{visible.length}</small></div><div className="chips">{([{id:'all',label:'Tutte'},{id:'pending',label:'Da approvare'},{id:'ongoing',label:'In programma'}] as const).map(f=><button key={f.id} aria-pressed={filter===f.id} className={filter===f.id?'active':''} onClick={()=>setFilter(f.id)}>{f.label}</button>)}</div>
     {visible.length? <div className="task-grid">{visible.map(t=><TaskCard key={t.id} t={t} onOpen={()=>{setSelected(t);setConfirm(null)}}/>)}</div>:<Empty icon="check" title="Nessuna modifica da approvare" message={latest?'Non ci sono modifiche automatiche in questa sezione.':'Il primo report sarà disponibile dopo l’esecuzione settimanale.'}/>}
    </>}
@@ -482,7 +496,15 @@ function App(){
       {selected.afterText!==null&&
        <div className="comparison proposed">
         <small>{['COMMENT_REPLY','IG_COMMENT_REPLY'].includes(selected.kind)?'Risposta da pubblicare':selected.kind==='VIDEO_TITLE'?'Nuovo titolo':selected.kind==='VIDEO_DESCRIPTION'?'Nuova descrizione':'Modifica proposta'}</small>
-        <p className="preserve">{selected.afterText}</p>
+        {replyEdit!==null?<div className="reply-editor">
+          <textarea aria-label="Modifica risposta" rows={6} maxLength={selected.kind==='IG_COMMENT_REPLY'?1000:2000} value={replyEdit} disabled={busy} onChange={e=>setReplyEdit(e.target.value)}/>
+          <small>{replyEdit.length}/{selected.kind==='IG_COMMENT_REPLY'?1000:2000} caratteri</small>
+          <div className="two"><button className="secondary" disabled={busy} onClick={()=>{setReplyEdit(null);setError('')}}>Annulla</button>
+            <button className="primary" disabled={busy||!replyEdit.trim()||replyEdit.trim()===selected.beforeText||replyEdit.trim()===selected.afterText} onClick={()=>void saveReply()}>Salva risposta</button></div>
+          <p>Il salvataggio non pubblica: dovrai approvare il nuovo testo.</p>
+         </div>:<><p className="preserve">{selected.afterText}</p>
+         {!isAdmin&&data.member.id==='matteo-galli'&&pending(selected)&&!confirm&&['COMMENT_REPLY','IG_COMMENT_REPLY'].includes(selected.kind)&&
+          <button className="secondary full" disabled={busy} onClick={()=>setReplyEdit(selected.afterText)}>Modifica risposta</button>}</>}
        </div>}
      </div>
      <h3>Perché questa modifica</h3><p className="preserve">{selected.reason}</p>
@@ -499,7 +521,7 @@ function App(){
        target="_blank" rel="noreferrer">Apri il video <Icon name="arrow"/></a>}
     </div>
     <footer className="sheet-footer">
-     {isAdmin?<div className="notice">Solo il responsabile può approvare o scartare.</div>:confirm?
+     {isAdmin?<div className="notice">Solo il responsabile può approvare o scartare.</div>:replyEdit!==null?<div className="notice">Salva o annulla la modifica prima di approvare.</div>:confirm?
       <div className="confirmation">
        <strong>{confirm==='REJECTED'?'Scartare questa proposta?':confirm==='DONE'?'Confermi il completamento?':'Approvi questa modifica?'}</strong>
        <p>{confirm==='REJECTED'?'La proposta verrà rimossa dalla coda.':selected.kind==='MANUAL'?'L’attività rimane manuale.':'La modifica approvata verrà inviata nel prossimo batch attivo.'}</p>
@@ -804,3 +826,4 @@ function Agenda({session,slots,enabled}:{session:Session;slots:Slot[];enabled:bo
  </section>
 }
 createRoot(document.getElementById('root')!).render(<App/>);
+
