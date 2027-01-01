@@ -41,7 +41,7 @@ public class ChewbeccaGrowthHubMcpTools {
             tool.tool("chewbecca_hub_stage_ig_caption",DATA+"Registra per Simone una caption completa di un Reel ancora in coda locale, modificabile solo prima della creazione container e dopo il batch di approvazione. Non modifica Reel pubblicati. Usa ID programmazione reale da instagram_reels_status; conserva significato, disclosure e link. Nessuna pubblicazione.",
                 Map.of("week_id",text(),"job_id",text(),"caption",text(),"reason",text()),List.of("week_id","job_id","caption","reason"),APPROVAL,
                 args->out(hub.stageInstagramCaption(required(args,"week_id"),required(args,"job_id"),required(args,"caption"),required(args,"reason")))),
-            tool.tool("chewbecca_hub_stage_ig_comment",DATA+"Registra per Matteo Galli una proposta esatta REPLY o HIDE (solo spam/offese, non critiche legittime). Prima leggi thread e contesto. Nessuna pubblicazione né moderazione prima dell'approvazione autenticata in dashboard. Non simulare conferme. Rispetta cap e deduplica.",Map.of("week_id",text(),"media_id",text(),"comment_id",text(),"action",strings("REPLY","HIDE"),"reply",text(),"reason",text()),List.of("week_id","media_id","comment_id","action","reason"),APPROVAL,
+            tool.tool("chewbecca_hub_stage_ig_comment",DATA+"Registra per Matteo Galli una proposta esatta REPLY o HIDE (solo spam/offese, non critiche legittime). Prima leggi thread e contesto; per REPLY escludi battute, emoji sole, spam, offese e discussioni già risposte. Priorità a domande e feedback specifici. Obiettivo 30 risposte complessive con YouTube, non contare HIDE come risposta. Matteo può modificare la risposta PENDING e approvarne la nuova revisione. Nessuna pubblicazione né moderazione prima dell'approvazione autenticata in dashboard. Non simulare conferme. Rispetta cap e deduplica.",Map.of("week_id",text(),"media_id",text(),"comment_id",text(),"action",strings("REPLY","HIDE"),"reply",text(),"reason",text()),List.of("week_id","media_id","comment_id","action","reason"),APPROVAL,
                 args->out(hub.stageInstagramComment(required(args,"week_id"),required(args,"media_id"),required(args,"comment_id"),required(args,"action"),str(args,"reply"),required(args,"reason")))),
             tool.tool("chewbecca_hub_status",DATA+"""
                 Legge configurazione, stato del blocco, budget YouTube locale e settimane disponibili.
@@ -64,7 +64,8 @@ public class ChewbeccaGrowthHubMcpTools {
                 Legge anche le proposte scadute recenti per una nuova valutazione. Non riproporre automaticamente
                 lo stesso intervento: confronta i dati aggiornati e motivane la nuova rilevanza.
                 Non inventare metriche o azioni.
-                Genera soltanto modifiche eseguibili con valore originale e nuovo valore. Non forzare il numero di proposte. Non approva e non esegue attività.
+                Per Galli, obiettivo community 30 risposte pertinenti totali nella settimana; usa entrambe le piattaforme e riprendi candidati non esaminati. Se non esistono 30 commenti idonei o la quota è insufficiente, riporta il deficit senza inventare o rispondere a battute.
+                Genera soltanto modifiche eseguibili con valore originale e nuovo valore. Non forzare il numero di proposte editoriali. Non approva e non esegue attività.
                 """,Map.of("week_id",text(),"member_id",strings("simone","matteo-galli","matteo-segalla","filippo","pietro","nicola")),
                 List.of("week_id","member_id"),READ,args->{
                     String week=required(args,"week_id"),member=required(args,"member_id");
@@ -80,7 +81,7 @@ public class ChewbeccaGrowthHubMcpTools {
                 Galli: performance e monetizzazione; Nicola: SEO; Simone: metadati di contenuti già caricati;
                 Filippo è dedicato ai quiz; Segalla non ha attività; Pietro è di sola consulenza. Nessuna immagine o MP4 in questo tool.
                 Prima usa metriche, contesto e storico del video per verificare pertinenza e cooldown.
-                Massimo 15 proposte editoriali per responsabile, anche contando quelle attive delle settimane passate. Galli ha ulteriori due corsie indipendenti, 15 commenti YouTube e 15 Instagram.
+                Massimo 15 proposte editoriali per responsabile, anche contando quelle attive delle settimane passate. Galli ha una quota community comune di 30 risposte settimanali: cerca 15 per piattaforma, recupera i posti non utilizzati con commenti pertinenti dell’altra. Le capacità delle due corsie condividono il residuo; verifica dopo ogni staging.
                 Se una proposta è scaduta, riproponila soltanto se nuovi dati giustificano un nuovo intervento.
                 Per TITLE genera tre alternative distinte e indica una sola scelta A/B/C. Per DESCRIPTION
                 fornisci un testo completo e scelta A; mantieni link e capitoli esistenti. Non fare supposizioni.
@@ -134,9 +135,9 @@ public class ChewbeccaGrowthHubMcpTools {
                 }),
             tool.tool("chewbecca_hub_stage_comment_action",DATA+"""
                 Registra una proposta di risposta esatta per Matteo Galli. Leggi il thread completo e verifica la
-                correttezza, non proporre risposte a spam, insulti, provocazioni o commenti già risposti.
+                correttezza, non proporre risposte a spam, insulti, provocazioni, battute, sole emoji, semplici saluti o commenti già risposti. Priorità a domande, richieste editoriali, approfondimenti e feedback specifici. Con Instagram l’obiettivo è 30 risposte idonee totali a settimana; recupera i posti residui dall’altra piattaforma se necessario.
                 Una sola risposta per thread; prima e dopo vengono mostrati in dashboard. Il task è PENDING:
-                non approva, non pubblica, non simula conferme. Matteo Galli autenticato decide sulla revisione esatta.
+                non approva, non pubblica, non simula conferme. Matteo Galli autenticato può modificare il testo PENDING e decide sulla nuova revisione esatta.
                 """,Map.of("week_id",text(),"thread_id",text(),"comment_id",text(),"reply",text(),"reason",text()),
                 List.of("week_id","thread_id","comment_id","reply","reason"),APPROVAL,
                 args->out(hub.stageComment(required(args,"week_id"),required(args,"thread_id"),required(args,"comment_id"),
@@ -144,3 +145,4 @@ public class ChewbeccaGrowthHubMcpTools {
         );
     }
 }
+
