@@ -80,6 +80,19 @@ public class CommunityReplyRepository {
         return get(channel, id);
     }
 
+    /** Internal scheduler: bind the new reply and approval in the same revision. */
+    @Transactional
+    public Batch approveDashboardReply(String channel,String id,int revision,Item item,String exactReply) {
+        if(jdbc.update("update community_reply_batch set revision=revision+1 where id=? and channel_id=? and revision=?",
+                id,channel,revision)!=1)throw new IllegalStateException("Revisione superata. Rileggi l'anteprima.");
+        if(jdbc.update("""
+                update community_reply_item set response_text=?,status='APPROVED'
+                where batch_id=? and item_no=? and status='DRAFT' and response_text=?
+                """,exactReply,id,item.number(),item.reply())!=1)
+            throw new IllegalStateException("La risposta è cambiata. Rileggi l'anteprima.");
+        return get(channel,id);
+    }
+
     @Transactional
     public boolean claim(String channel, String id, int revision, Item item) {
         var batch = jdbc.queryForList("select revision from community_reply_batch where id=? and channel_id=? for update",
@@ -127,3 +140,4 @@ public class CommunityReplyRepository {
     public record Edit(int number, String action, String reply) {}
     private record Header(int revision, OffsetDateTime createdAt) {}
 }
+
