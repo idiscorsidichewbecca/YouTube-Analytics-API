@@ -31,6 +31,14 @@ public class GrowthHubTeamController {
         var member=store.sessionMember(token);
         return response(store.decide(member,id,request.revision(),request.decision(),request.choice()));
     }
+    @PostMapping("/tasks/{id}/reply")
+    public ResponseEntity<?> editReply(@RequestHeader(value="X-Growth-Token",required=false) String token,
+                                      @PathVariable String id,@RequestBody ReplyEdit request) {
+        var member=store.sessionMember(token);
+        return response(store.editReply(member,id,request.revision(),request.reply()));
+    }
+    public record ReplyEdit(int revision,String reply) {}
+
     private static ResponseEntity<?> response(Object body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
@@ -38,3 +46,4 @@ public class GrowthHubTeamController {
         public Decision(int revision,String decision){this(revision,decision,null);}
     }
 }
+
