@@ -264,8 +264,31 @@ public class GrowthHubCoordinator {
         return slot.toOffsetDateTime();
     }
 
-    private void safeTick() {
-        try { tick(); }
+    // Keep the minute timer local. Refresh external changes hourly, waking sooner for known events.
+    private long checkedHour=Long.MIN_VALUE, calendarVersion=-1;
+    private OffsetDateTime nextExpiry;
+    private Schedule cachedCalendar;
+    private boolean allowed;
+    boolean needsCheck(Instant at) {
+        if(cachedCalendar==null || checkedHour!=at.getEpochSecond()/3600
+                || calendarVersion!=store.calendarRevision() || store.hasQueueChange()
+                || (nextExpiry!=null && !at.isBefore(nextExpiry.toInstant())))return true;
+        if(!cachedCalendar.enabled() || !allowed)return false;
+        if(nextDue!=null && !at.isBefore(nextDue.toInstant()))return true;
+        var slot=openReportSlot(at.atZone(ROME),cachedCalendar);
+        return slot.isPresent() && !slot.get().equals(lastAttemptedWeek)
+            && (reportRetryAt==null || !at.isBefore(reportRetryAt.toInstant()));
+    }
+    void safeTick() {
+        try {
+            Instant at=clock.instant();
+            if(!needsCheck(at))return;
+            long version=store.calendarRevision();
+            tick();
+            nextExpiry=store.nextExpiry();
+            calendarVersion=version;
+            checkedHour=at.getEpochSecond()/3600;
+        }
         catch(RuntimeException e) { log.warn("growth_hub_tick outcome=ERROR exception={}",e.getClass().getSimpleName()); }
     }
     void tick() {
@@ -284,8 +307,10 @@ public class GrowthHubCoordinator {
         }
         if (store.consumeQueueChange()) nextDue = store.nextDue();
         var s = store.schedule();
+        cachedCalendar=s;
         store.repairOpenWeekCalendar(weekKey(now.toLocalDate()));
-        if (!s.enabled() || !store.schedulingAllowed() || !memory.available()) return;
+        allowed=s.enabled() && store.schedulingAllowed();
+        if (!allowed || !memory.available()) return;
         if (!clock.instant().isBefore(nextScoreCheck)) {
             nextScoreCheck = clock.instant().plus(Duration.ofHours(6));
             try { channelScore.refreshIfNeeded(); }

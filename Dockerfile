@@ -19,7 +19,7 @@ COPY build-tools/GenerateHubIcons.java ./build-tools/GenerateHubIcons.java
 RUN java -Djava.awt.headless=true build-tools/GenerateHubIcons.java src/main/resources/instagram/quiz-template.png src/main/resources/static/hub
 
 # Gate deploys on the persistent caption cache and client regression tests.
-RUN mvn -B clean package -Dtest=CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubApiBudgetTest,GrowthHubCoordinatorTest,HubAgendaTest,HubYouTubeFeedTest,GrowthHubGalliReportTest,GrowthHubMemoryGuardTest,YoutubeCatalogServiceTest,YouTubeReportingClientStreamTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest,ThumbnailStyleReferencesTest,ThumbnailAdviceTest
+RUN mvn -B clean package -Dtest=IdleSchedulingTest,CaptionExcerptCacheTest,YouTubeThumbnailClientTest,OpenAiFileDownloadServiceTest,InstagramQuizManualTest,QuizSlotsTest,ChannelGrowthTest,GrowthHubApiBudgetTest,GrowthHubCoordinatorTest,HubAgendaTest,HubYouTubeFeedTest,GrowthHubGalliReportTest,GrowthHubMemoryGuardTest,YoutubeCatalogServiceTest,YouTubeReportingClientStreamTest,GrowthHubTaskFeedbackTest,GrowthHubLoginControllerTest,ThumbnailStyleReferencesTest,ThumbnailAdviceTest
 
 
 COPY build-tools/H2Inspection.java /tmp/H2Inspection.java
@@ -41,5 +41,5 @@ EXPOSE 10000
 # Small Render instance. Limit glibc arenas and return idle native pages.
 ENV MALLOC_ARENA_MAX=2
 # Favor startup and memory over peak JIT throughput. Keep heap headroom for media.
-# H2-only recovery mode: keep external jobs off until the accounts and queue are reconciled.
-ENTRYPOINT ["sh","-ec","umask 077; if [ -f /var/data/chewbecca-youtube.mv.db ]; then java -Xmx96m -cp /app:/app/h2.jar H2Inspection; fi; exec java \"$@\"","java","-XX:TieredStopAtLevel=1","-XX:ReservedCodeCacheSize=64m","-XX:MinHeapFreeRatio=20","-XX:MaxHeapFreeRatio=35","-XX:-ShrinkHeapInSteps","-XX:TrimNativeHeapInterval=60000","-Xms32m","-Xmx160m","-Xss512k","-XX:+UseSerialGC","-Djava.awt.headless=true","-XX:+ExitOnOutOfMemoryError","-jar","/app/app.jar","--app.instagram.reel-publisher-only=false","--app.schedulers.enabled=false","--app.growth-hub.enabled=false"]
+# Spring owns scheduling; keep the standalone Reel publisher off to avoid duplicate work.
+ENTRYPOINT ["sh","-ec","umask 077; if [ -f /var/data/chewbecca-youtube.mv.db ]; then java -Xmx96m -cp /app:/app/h2.jar H2Inspection; fi; exec java \"$@\"","java","-XX:TieredStopAtLevel=1","-XX:ReservedCodeCacheSize=64m","-XX:MinHeapFreeRatio=20","-XX:MaxHeapFreeRatio=35","-XX:-ShrinkHeapInSteps","-XX:TrimNativeHeapInterval=60000","-Xms32m","-Xmx160m","-Xss512k","-XX:+UseSerialGC","-Djava.awt.headless=true","-XX:+ExitOnOutOfMemoryError","-jar","/app/app.jar","--app.instagram.reel-publisher-only=false","--app.schedulers.enabled=true","--app.growth-hub.enabled=true"]

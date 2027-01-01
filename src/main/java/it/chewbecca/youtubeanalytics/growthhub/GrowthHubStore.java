@@ -358,6 +358,12 @@ public class GrowthHubStore {
                 r.getObject("editorial_expiry_time",LocalTime.class),r.getInt("thumbnail_day"),r.getObject("thumbnail_time",LocalTime.class),
                 r.getInt("thumbnail_expiry_day"),r.getObject("thumbnail_expiry_time",LocalTime.class))),"Configurazione assente");
     }
+    private final java.util.concurrent.atomic.AtomicLong calendarRevision = new java.util.concurrent.atomic.AtomicLong();
+    long calendarRevision() { return calendarRevision.get(); }
+    boolean hasQueueChange() { return queueChanged.get(); }
+    OffsetDateTime nextExpiry() {
+        return db.queryForObject("select min(expires_at) from gh_task where status='PENDING'", OffsetDateTime.class);
+    }
     public Schedule updateSchedule(Schedule s) {
         if(s.day()<1||s.day()>7||s.reportTime()==null||s.executionTime()==null
                 ||s.reportTime().getSecond()!=0||s.reportTime().getNano()!=0||s.executionTime().getSecond()!=0||s.executionTime().getNano()!=0)
@@ -367,6 +373,7 @@ public class GrowthHubStore {
         if(db.update("update gh_schedule set report_day=?,report_time=?,execution_time=?,enabled=?,execution_day=?,editorial_expiry_day=?,editorial_expiry_time=?,revision=revision+1,updated_at=? where id=1 and revision=?",
                 s.day(),s.reportTime(),s.executionTime(),s.enabled(),s.executionDay(),s.editorialExpiryDay(),s.editorialExpiryTime(),now(),s.revision())!=1)
             throw new ResponseStatusException(CONFLICT,"Configurazione cambiata: ricarica");
+        calendarRevision.incrementAndGet();
         return schedule();
     }
 
@@ -389,6 +396,7 @@ public class GrowthHubStore {
     }
 
     public void resumeAutomation() {
+        calendarRevision.incrementAndGet();
         db.update("update gh_automation_health set consecutive_failures=0, blocked_at=null");
     }
 

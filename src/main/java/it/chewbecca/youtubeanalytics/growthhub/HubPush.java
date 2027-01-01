@@ -52,7 +52,7 @@ public class HubPush {
 
     @PostConstruct void start() {
         if (schedulersEnabled) {
-            worker.scheduleWithFixedDelay(this::tick,12,45,TimeUnit.SECONDS);
+            worker.scheduleWithFixedDelay(this::checkLocal,12,45,TimeUnit.SECONDS);
         }
     }
     @PreDestroy void stop() { worker.shutdownNow(); }
@@ -126,6 +126,7 @@ public class HubPush {
                      then gh_push_device.youtube_since else excluded.youtube_since end
                 """,id,member,crypto.encrypt(url),String.join(",",request.topics()),request.topics().contains("NEW_YOUTUBE_VIDEO"));
         }
+        preferencesChanged.set(true);
         return response(Map.of("topics",request.topics()));
     }
 
@@ -143,6 +144,40 @@ public class HubPush {
     record Target(String hash,String member,String encrypted,String topics,String last,OffsetDateTime youtubeSince) {
         boolean wantsVideos(){return "matteo-galli".equals(member)&&youtubeSince!=null&&Arrays.asList(topics.split(",")).contains("NEW_YOUTUBE_VIDEO");}
     }
+    // Only the public feed is polled frequently. Authorization and deduplication
+    // are always rechecked in Postgres before sending a notification.
+    private final java.util.concurrent.atomic.AtomicBoolean preferencesChanged=new java.util.concurrent.atomic.AtomicBoolean(true);
+    private long checkedHour=Long.MIN_VALUE, calendarVersion=-1;
+    private GrowthHubStore.Schedule calendar;
+    private List<Target> subscribers=List.of();
+    private List<HubYouTubeFeed.Video> lastFeed=List.of();
+    void checkLocal() {
+        try {
+            var now=clock.instant().atZone(HubAgenda.ROME);
+            long hour=now.toEpochSecond()/3600, version=store.calendarRevision();
+            boolean changed=preferencesChanged.getAndSet(false);
+            if(changed || hour!=checkedHour){lastFeed=List.of();nextFeedCheck=Instant.EPOCH;}
+            if(!changed && checkedHour==hour && calendarVersion==version && calendar!=null){
+                boolean reminder=subscribers.stream().anyMatch(t->{
+                    var topics=Arrays.asList(t.topics().split(","));
+                    var ids=HubAgenda.forMember(t.member(),calendar).stream()
+                        .filter(s->topics.contains(s.id()) && s.due(now)).map(HubAgenda.Slot::id).toList();
+                    return !ids.isEmpty() && !(now.toLocalDate()+":"+String.join(",",ids)).equals(t.last());
+                });
+                if(!reminder && publicVideos.isEmpty()){
+                    if(subscribers.stream().noneMatch(Target::wantsVideos) || now.toInstant().isBefore(nextFeedCheck))return;
+                    nextFeedCheck=now.toInstant().plus(Duration.ofMinutes(5));
+                    var feed=youtube.read().stream().filter(v->!v.published().isAfter(now.toInstant())).toList();
+                    if(feed.equals(lastFeed))return;
+                    nextFeedCheck=Instant.EPOCH;
+                }
+            }
+            tick();
+            checkedHour=hour;
+            calendarVersion=version;
+        } catch(InterruptedException e){Thread.currentThread().interrupt();}
+          catch(Exception e){warn(e);}
+    }
     void tick() {
         try {
             var targets=db.query("""
@@ -150,26 +185,32 @@ public class HubPush {
                 where d.member_id<>'matteo-segalla' and d.topics<>''
                 """,(r,i)->new Target(r.getString("device_hash"),r.getString("member_id"),
                     r.getString("encrypted_endpoint"),r.getString("topics"),r.getString("last_event"),r.getObject("youtube_since",OffsetDateTime.class)));
-            if(targets.isEmpty() || !store.schedulingAllowed())return;
+            subscribers=targets;
+            calendar=store.schedule();
+            if(targets.isEmpty() || !store.schedulingAllowed()){subscribers=List.of();publicVideos=List.of();return;}
             var now=clock.instant().atZone(HubAgenda.ROME);
-            var schedule=store.schedule();
+            var schedule=calendar;
             if(targets.stream().anyMatch(Target::wantsVideos)&&!now.toInstant().isBefore(nextFeedCheck)) {
                 nextFeedCheck=now.toInstant().plus(Duration.ofMinutes(5));
                 try { refreshVideos(targets,now.toInstant()); }
                 catch(InterruptedException e){Thread.currentThread().interrupt();return;}
                 catch(Exception e){LoggerFactory.getLogger(HubPush.class).warn("hub_youtube_feed issue={}",e.getClass().getSimpleName());}
             }
+            boolean attempted=false;
             for(var target:targets) {
-                try { if(!notifyVideo(target,now.toInstant()))remind(target,now,schedule); }
+                try { if(!notifyVideo(target,now.toInstant()))remind(target,now,schedule); else attempted=true; }
                 catch(InterruptedException e) { Thread.currentThread().interrupt(); return; }
                 catch(Exception e) { warn(e); }
             }
-        } catch(Exception e) { warn(e); }
+            if(!attempted)publicVideos=List.of();
+        } catch(Exception e) { calendar=null; warn(e); }
     }
     private void refreshVideos(List<Target> targets,Instant now) throws Exception {
-        var candidates=youtube.read().stream().filter(v->!v.published().isAfter(now)&&targets.stream()
+        var feed=youtube.read().stream().filter(v->!v.published().isAfter(now)).toList();
+        var candidates=feed.stream().filter(v->!v.published().isAfter(now)&&targets.stream()
             .anyMatch(t->eligible(t,v)&&!delivered(t.hash(),v.id()))).toList();
         publicVideos=youtube.verify(candidates,now);
+        if(candidates.isEmpty())lastFeed=feed;
     }
     static boolean eligible(Target target,HubYouTubeFeed.Video video) {
         return target.wantsVideos()&&video.published().isAfter(target.youtubeSince().toInstant());
