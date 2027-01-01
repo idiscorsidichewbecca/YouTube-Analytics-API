@@ -75,6 +75,46 @@ class CommunityManagerTest {
         verify(youtube, never()).insertReply(anyString(), anyString());
     }
 
+    @Test
+    void dashboardEditedReplyIsTheOnlyTextPublishedAndFreshSourceMustMatch() {
+        var manager=manager(false);
+        var draft=new Item(1,"thread","root","root",item.videoId(),"Titolo","autore",
+                "originale","Proposta iniziale","HIGH",null,"DRAFT",null);
+        var edited=new Item(1,"thread","root","root",item.videoId(),"Titolo","autore",
+                "originale","Modificata da Matteo","HIGH",null,"APPROVED",null);
+        var initial=batch(draft);
+        var approved=new Batch("batch",2,initial.createdAt(),List.of(edited));
+        when(store.get("owner","batch")).thenReturn(initial);
+        when(youtube.replies(fixture.thread(),true)).thenReturn(List.of());
+        assertThatThrownBy(()->manager.publishDashboardApproved("batch",1,"Sorgente errata",edited.reply(),false,false))
+                .isInstanceOf(IllegalStateException.class);
+        verify(store,never()).approveDashboardReply(anyString(),anyString(),anyInt(),any(),anyString());
+        assertThat(manager.publishDashboardApproved("batch",1,draft.reply(),edited.reply(),true,false).outcomes().getFirst().status())
+                .isEqualTo("WOULD_PUBLISH");
+        verify(store,never()).approveDashboardReply(anyString(),anyString(),anyInt(),any(),anyString());
+        when(store.approveDashboardReply("owner","batch",1,draft,edited.reply())).thenReturn(approved);
+        when(store.get("owner","batch")).thenReturn(initial,approved,approved);
+        when(store.claim("owner","batch",2,edited)).thenReturn(true);
+        when(youtube.insertReply("root",edited.reply())).thenReturn("published");
+        assertThat(manager.publishDashboardApproved("batch",1,draft.reply(),edited.reply(),false,false).outcomes().getFirst().status())
+                .isEqualTo("PUBLISHED");
+        verify(youtube).insertReply("root",edited.reply());
+        verify(youtube,never()).insertReply("root",draft.reply());
+    }
+
+    @Test
+    void dashboardQuotaRetryRequiresEditedTextAndDoesNotApproveAgain() {
+        var manager=manager(false);
+        var approved=new Batch("batch",2,OffsetDateTime.ofInstant(now,ZoneOffset.UTC),List.of(item));
+        when(store.get("owner","batch")).thenReturn(approved);
+        when(youtube.replies(fixture.thread(),true)).thenReturn(List.of());
+        assertThatThrownBy(()->manager.publishDashboardApproved("batch",1,"original","wrong",false,true))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(manager.publishDashboardApproved("batch",1,"original",item.reply(),true,true).outcomes().getFirst().status())
+                .isEqualTo("WOULD_PUBLISH");
+        verify(store,never()).approveDashboardReply(anyString(),anyString(),anyInt(),any(),anyString());
+    }
+
     private CommunityManager manager(boolean dryRun) {
         var credential = mock(YoutubeCredential.class);
         when(credential.getChannelId()).thenReturn("owner");
@@ -90,3 +130,4 @@ class CommunityManagerTest {
 
     private record ThreadFixture(YouTubeCommentsClient.Thread thread) {}
 }
+
