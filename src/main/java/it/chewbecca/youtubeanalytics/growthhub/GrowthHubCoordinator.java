@@ -535,7 +535,7 @@ public class GrowthHubCoordinator {
                 "Nuova traccia: "+p.name()+" ("+p.language()+") non presente. Traccia sorgente verificata: "+p.cueCount()+" segmenti.",
                 "Lingua: "+p.language()+"\nTraccia: "+p.name()+"\n\n"+p.vtt(),p.id(),1,null);
     }
-    private static boolean sameApproval(Task t,TaskInput p) {
+    static boolean sameApproval(Task t,TaskInput p) {
         return Objects.equals(t.sourceId(),p.sourceId())&&Objects.equals(t.sourceRevision(),p.sourceRevision())
                 &&Objects.equals(t.kind(),p.kind())&&Objects.equals(t.targetId(),p.targetId())
                 &&Objects.equals(t.beforeText(),p.beforeText())&&Objects.equals(t.afterText(),p.afterText());
@@ -574,7 +574,7 @@ public class GrowthHubCoordinator {
                         ||!Objects.equals(draft.items().getFirst().threadId(),t.targetId())) {
                     state="STALE";code="DRAFT_CHANGED";
                 }else {
-                    var r=community.publishDashboardApproved(t.sourceId(),t.sourceRevision(),t.afterText(),dryRun,retryAfterQuota);
+                    var r=community.publishDashboardApproved(t.sourceId(),t.sourceRevision(),store.executionSourceReply(t),t.afterText(),dryRun,retryAfterQuota);
                     if (r.quotaReached()) {
                         store.deferTask(t, budget.nextReset());
                         return;
@@ -645,3 +645,4 @@ public class GrowthHubCoordinator {
         store.finishTask(t,state,code,providerId);
     }
 }
+

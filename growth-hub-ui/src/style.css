@@ -444,3 +444,10 @@ input,select { background:#111318; border-color:#ffffff20; border-radius:10px; }
 .quiz-option span:first-of-type { flex:1; }
 .quiz-option.right { border-color:#67d79b65; background:#67d79b0f; }
 .quiz-option.right b,.quiz-option.right svg { color:var(--green); }
+
+
+.reply-editor { display:grid; gap:10px; }
+.reply-editor textarea { width:100%; min-height:130px; box-sizing:border-box; resize:vertical; border:1px solid #ffffff24; border-radius:12px; background:#141416; color:inherit; font:inherit; line-height:1.55; padding:12px; }
+.reply-editor textarea:focus { outline:2px solid var(--gold); outline-offset:2px; }
+.reply-editor small,.reply-editor p { margin:0; }
+.comparison.proposed > .secondary { margin-top:12px; }

@@ -65,6 +65,30 @@ class GrowthHubCoordinatorTest {
         assertThat(input.targetId()).isEqualTo("12347");
         assertThat(input.key()).isEqualTo("ig-comment:12347");
     }
+    @Test void communitySlotsAreSharedAndPriorWeekActiveWorkConsumesCapacity() {
+        assertThat(GrowthHubStore.communityRemaining(15,15,0,0)).isZero();
+        assertThat(GrowthHubStore.communityRemaining(21,4,0,0)).isEqualTo(5);
+        assertThat(GrowthHubStore.communityRemaining(0,0,10,15)).isEqualTo(5);
+        assertThat(GrowthHubStore.communityRemaining(0,0,20,20)).isZero();
+        assertThat(GrowthHubStore.communityRemaining(0,0,0,0)).isEqualTo(30);
+        assertThat(GrowthHubStore.proposalLimit("matteo-galli")).isEqualTo(45);
+    }
+    @Test void onlyGalliCanEditReplyTasksAndTextIsValidated() {
+        for(var kind:java.util.List.of("COMMENT_REPLY","IG_COMMENT_REPLY")){
+            assertThat(GrowthHubStore.editableReply("matteo-galli",kind)).isTrue();
+            assertThat(GrowthHubStore.editableReply("simone",kind)).isFalse();
+            assertThat(GrowthHubStore.editableReply("nicola",kind)).isFalse();
+        }
+        assertThat(GrowthHubStore.editableReply("matteo-galli","IG_COMMENT_HIDE")).isFalse();
+        assertThat(GrowthHubStore.editableReply("matteo-galli","VIDEO_TITLE")).isFalse();
+        assertThat(GrowthHubStore.validateEditedReply("IG_COMMENT_REPLY","  Risposta nuova!  ","Originale")).isEqualTo("Risposta nuova!");
+        for(String invalid:java.util.List.of(" ","Originale","x".repeat(1001))){
+            assertThatThrownBy(()->GrowthHubStore.validateEditedReply("IG_COMMENT_REPLY",invalid,"Originale"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        }
+        assertThatThrownBy(()->GrowthHubStore.validateEditedReply("COMMENT_REPLY","x".repeat(2001),"Originale"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
     @Test void rolePolicyAllowsOnlyExecutableAssignedActions() {
         for(String member:java.util.List.of("simone","matteo-galli","nicola"))
             assertThat(GrowthHubCoordinator.supportsAction(member,"VIDEO_DESCRIPTION")).isTrue();
@@ -200,3 +224,4 @@ class GrowthHubCoordinatorTest {
         assertThat(GrowthHubCoordinator.validSchedule(schedule)).isTrue();
     }
 }
+
