@@ -154,12 +154,18 @@ public class CommunityManager {
 
     /** Internal scheduler only; caller verifies authenticated approval of the exact one-item draft. */
     public PublishResult publishDashboardApproved(String id, int revision, String exactReply, boolean simulate, boolean retryAfterQuota) {
+        return publishDashboardApproved(id, revision, exactReply, exactReply, simulate, retryAfterQuota);
+    }
+
+    /** Scheduler-only: original source text and separately approved exact edited text. */
+    public PublishResult publishDashboardApproved(String id, int revision, String sourceReply, String exactReply, boolean simulate, boolean retryAfterQuota) {
+        validReply(exactReply);
         var batch = preview(id);
         if (batch.items().size() != 1) throw new IllegalStateException("Bozza commento modificata");
         var item = batch.items().getFirst();
         boolean fresh = batch.revision() == revision && "DRAFT".equals(item.status());
         boolean resuming = retryAfterQuota && batch.revision() == revision + 1 && "APPROVED".equals(item.status());
-        if ((!fresh && !resuming) || !Objects.equals(item.reply(), exactReply))
+        if ((!fresh && !resuming) || !Objects.equals(item.reply(), resuming ? exactReply : sourceReply))
             throw new IllegalStateException("Risposta diversa da quella approvata");
         var thread = requireThread(channel(), item.threadId());
         var original = thread.root().id().equals(item.commentId()) ? thread.root() : youtube.replies(thread, true).stream()
@@ -170,7 +176,9 @@ public class CommunityManager {
             return new PublishResult(batch, List.of(new Outcome(1, "ALREADY_REPLIED", null)), simulate || dryRun, false);
         if (simulate || dryRun) return new PublishResult(batch, List.of(new Outcome(1, "WOULD_PUBLISH", null)), true, false);
         tokens.requireForceSslScope();
-        var approved = resuming ? batch : repository.revise(channel(), id, revision, List.of(new Edit(item.number(), "APPROVE", null)));
+        // Save exact text and approval atomically, preserving a single source revision increment.
+        // On quota retry the already-approved exact reply is checked instead.
+        var approved = resuming ? batch : repository.approveDashboardReply(channel(), id, revision, item, exactReply);
         return publishApproved(id, approved.revision(), null, false, true);
     }
 
@@ -286,3 +294,4 @@ public class CommunityManager {
     public record Outcome(int number, String status, String replyId) {}
     public record PublishResult(Batch batch, List<Outcome> outcomes, boolean dryRun, boolean quotaReached) {}
 }
+
